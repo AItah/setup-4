@@ -26,7 +26,8 @@ classdef ClassMCS2 < ClassStage
         STEP_DEFAULT_SIZE = 0.02                    % in um
         MAX_SCAN_SIZE = 9999;
         MINIMUM_PIXEL_TIME = 0.001;                 % in s
-        
+        SCAN_START_SETTLE_TIME = 2;                 % in s, wait at the scan start corner before line 1
+
         WARNING_PREVIOUS_SCAN_CANCELLED = '2D Scan is in progress! Previous scan was cancelled';
     end
        
@@ -1227,6 +1228,13 @@ classdef ClassMCS2 < ClassStage
             obj.macroNormalScanVector = normalScanAxisVector;
             obj.macroIndex = 1;
             obj.scanRunning = 1;
+
+            % After a long move to the start corner the stage keeps
+            % settling for ~0.5 s, which its sensors don't show, and the
+            % start of line 1 came out dark (15 Dec 2026). Go to line 1
+            % now and wait, so line 1 starts on a settled stage.
+            MovePrivate(obj, normalScanAxis, normalScanAxisVector(1));
+            pause(obj.SCAN_START_SETTLE_TIME);
         end
         
         function forwards = ScanNextLine(obj)

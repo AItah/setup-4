@@ -588,7 +588,9 @@ classdef StageScanner < EventSender & EventListener & Savable
                     end
                     for trial = 1 : StageScanner.TRIALS_AMOUNT_ON_ERROR    
                         try
-                            if isa(spcm, 'PhotoDiodeDigitizerNiDaqControlled')
+                            if isa(spcm, 'PhotoDiodeDigitizerNiDaqControlled') || trial > 1
+                                % A retry needs the counting restarted: a
+                                % timed-out read stops it (15 Dec 2026).
                                 spcm.startScanCount();
                             end
                             wasScannedForward = stage.ScanNextLine();

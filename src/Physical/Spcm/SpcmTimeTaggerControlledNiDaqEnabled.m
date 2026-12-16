@@ -514,7 +514,12 @@ classdef SpcmTimeTaggerControlledNiDaqEnabled < Spcm & NiDaqControlled
         function startScanCount(obj)
             % Starts reading by scan, this should be called before every
             % line.
+            % It is also called before a line is retried. A timeout stops
+            % the counting, and a failed line can leave some of its pixels
+            % counted, so empty the counters before starting (15 Dec 2026).
             if ~isempty(obj.scanSyncMeasTask)
+                obj.tt.sync();      % let tags already sent reach the measurement first
+                obj.scanSyncMeasTask.clear();
                 obj.scanSyncMeasTask.start();
                 obj.tt.sync();
             else
