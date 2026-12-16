@@ -535,9 +535,8 @@ classdef SpcmTimeTaggerControlledNiDaqEnabled < Spcm & NiDaqControlled
             timer = tic;
             while ~obj.counterScanTask.ready()
                 if toc(timer) > obj.scanTimeoutTime
-                    report = obj.scanTimeoutReport();   % before the clear empties the counters
                     obj.clearScanRead();
-                    obj.sendError(['Timeout while waiting for scan', report]);
+                    obj.sendError('Timeout while waiting for scan');
                 end
             end
             
@@ -570,34 +569,6 @@ classdef SpcmTimeTaggerControlledNiDaqEnabled < Spcm & NiDaqControlled
             end
         end
         
-        function report = scanTimeoutReport(obj)
-            % For the timeout message (16 Dec 2026): how many of the line's
-            % pixels the counter filled, so how many stage pulses arrived.
-            % A fast-scan pixel runs from one stage pulse to the next, so
-            % n pixels need n+1 pulses; a slow-scan pixel is one pulse.
-            % Never throws: it only adds text to the message.
-            try
-                obj.tt.sync();      % count the tags already sent
-                w = double(obj.counterScanTask.getBinWidths()) * 1e-12;   % in s
-                n = numel(w);
-                k = nnz(w > 0);     % filled pixels (they fill in order)
-                if ~obj.fastScan
-                    got = sprintf('%d of %d pixels filled = %d of %d stage pulses', k, n, k, n);
-                elseif k == 0
-                    got = sprintf('0 of %d pixels filled = 0 or 1 of %d stage pulses', n, n + 1);
-                else
-                    got = sprintf('%d of %d pixels filled = %d of %d stage pulses', k, n, k + 1, n + 1);
-                end
-                if k > 0
-                    wk = w(w > 0) * 1e3;
-                    got = sprintf('%s; filled pixels %.1f to %.1f ms long', got, min(wk), max(wk));
-                end
-                report = sprintf(' (%s)', got);
-            catch err
-                report = sprintf(' (pulse count not read: %s)', err.message);
-            end
-        end
-
         function clearScanRead(obj)
             % Clear the task that scans from stage.
             if ~isempty(obj.scanSyncMeasTask)
