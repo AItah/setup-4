@@ -627,7 +627,8 @@ classdef StageScanner < EventSender & EventListener & Savable
                             end
                             
                             fprintf('Line %d failed at trial %d, attempting to rescan line.\n', lineIndex, trial);
-                            
+                            printLineEnd(stage, axisADirectionIndex, axisAPixelsPerLine, lineIndex - matrixIndexLineStart + 1);
+
                             try
                                 stage.PrepareRescanLine(); % Prepare to rescan the line
                             catch err2
@@ -986,4 +987,27 @@ classdef StageScanner < EventSender & EventListener & Savable
             
         end
     end
+end
+
+function printLineEnd(stage, scanAxisIndex, pixels, lineInChunk)
+% After a failed line (16 Dec 2026): where the stage's scan axis stopped,
+% against the line's pixels. On the MCS2, odd lines of a chunk run from the
+% first pixel to the last and even lines back, and each line move ends 10
+% pixels past the last pixel. A line that stopped short of its last pixel
+% could not get all its stage pulses. Only prints; never throws.
+if ~isa(stage, 'ClassMCS2'), return, end
+try
+    letter = ClassStage.SCAN_AXES(scanAxisIndex);
+    if mod(lineInChunk, 2), a = pixels(1); b = pixels(end); else, a = pixels(end); b = pixels(1); end
+    pos = stage.Pos(letter);
+    past = (pos - b) * sign(b - a);     % > 0: beyond the last pixel, in the line's direction
+    if past >= 0
+        where = sprintf('%.3f um past its last pixel', past);
+    else
+        where = sprintf('%.3f um SHORT of its last pixel', -past);
+    end
+    fprintf('    Stage %s is at %.3f um: the line ran %.3f -> %.3f um, so it stopped %s.\n', letter, pos, a, b, where);
+catch err
+    fprintf('    (stage position not read: %s)\n', err.message);
+end
 end

@@ -1392,10 +1392,17 @@ classdef ClassMCS2 < ClassStage
                 %             SA_CTL_TRIGGER_POLARITY_ACTIVE_HIGH = 1;
                 
                 % Default is 1000ns, which is 500ns down and 500ns up.
+                % 16 Dec 2026: was 1e5 (100 us). The width includes the
+                % pause, so the output was busy for 100 us = 5 sensor frames
+                % (50 kHz). When the stage jumps (seen on backward lines: a
+                % ~27 ms pixel, then a 0.1 ms one) two trigger positions come
+                % within 100 us, the second pulse was lost and the line timed
+                % out one pulse short. 10 us (5 us high, 5 us low) is shorter
+                % than one frame, so the output is always free for the next.
                 if enable
                     SA_CTL_PKEY_CH_OUTPUT_TRIG_PULSE_WIDTH = 101580892; % 0x060E005C
                     obj.SendCommand('SA_CTL_SetProperty_i32', obj.id, realScanAxis, ...
-                        SA_CTL_PKEY_CH_OUTPUT_TRIG_PULSE_WIDTH, 1e5); % 100 us
+                        SA_CTL_PKEY_CH_OUTPUT_TRIG_PULSE_WIDTH, 1e4); % 10 us
                 end
             
                 % i64 properties
@@ -1410,7 +1417,18 @@ classdef ClassMCS2 < ClassStage
                     
                     maxPixelInum = max(obj.macroScanVector(1)-obj.macroScanPixelSizeInum/2,obj.macroScanVector(end)+obj.macroScanPixelSizeInum/2);
                     minPixelInum = min(obj.macroScanVector(1)-obj.macroScanPixelSizeInum/2,obj.macroScanVector(end)+obj.macroScanPixelSizeInum/2);
-                    
+                    % 16 Dec 2026: the stage only sends a pulse while it is
+                    % inside [min max], and these were exactly the first and
+                    % last trigger positions, which SmarAct advises against
+                    % (an end pulse can be lost). Half a pixel more on each
+                    % side: the window is then n+1 pixels wide, so it holds
+                    % exactly the n+1 trigger positions, never one more.
+                    % (The backward-line timeouts of 16 Dec were mainly the
+                    % pulse width, see above.)
+                    limitMarginInum = abs(obj.macroScanPixelSizeInum)/2;
+                    maxPixelInum = maxPixelInum + limitMarginInum;
+                    minPixelInum = minPixelInum - limitMarginInum;
+
                     SA_CTL_PKEY_CH_POS_COMP_LIMIT_MIN = 101580832; % 0x060E0020
                     SA_CTL_PKEY_CH_POS_COMP_LIMIT_MAX = 101580833; % 0x060E0021
                     obj.SendCommand('SA_CTL_SetProperty_i64', obj.id, realScanAxis, ...
