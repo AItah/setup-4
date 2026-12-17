@@ -30,9 +30,9 @@ M = struct('bead', [3324.90 734.30 4906.50], 'L0', [0.30 -0.25], 'gL', [1.2e-3 1
     'gZ', 0.0004, 'sig', 1500, 'pk', 970, 'bg', 30, 'wa', 0.7, 'wz', 1.7, 'minus', 0.8, 'lobe', 0.06);
 modelCh = [1 2];                 % the channels of the mirror that drives the bead (sted1)
 th = [0 0]; last = ctrl.getPosition(1:4);
-nScan = 0; zeroCalls = []; zeroAll = false; jumpAt = inf; noBead = false; kinds = {};
+nScan = 0; zeroCalls = []; zeroAll = false; jumpAt = inf; noBead = false; kinds = {}; t00 = tic; scanT = [];
 common = struct('centre', M.bead(1:2) + [0.2 -0.15], 'z', M.bead(3) + 0.3, 'scanFcn', @fakeScan, 'settle_s', 0, ...
-    'outDir', '', 'live', false, 'answerFcn', @(P) 'go', 'maxRounds', 4);
+    'outDir', '', 'live', false, 'answerFcn', @(P) 'go', 'maxRounds', 4, 'zeroWait_s', 0);
 
 % ---------------- 1. both axes leaning: walk, find the best, steer there; aligned ----------------
 resetBead([0.30 -0.25]);
@@ -102,14 +102,17 @@ check(contains(res5.stopReason, 'no bright bead in the xy scan') && isequal(ctrl
     sprintf('no bead: "%s", nothing moved', res5.stopReason));
 
 % ---------------- 6. two scans lose count (zeros): scanned again, run goes on ----------------
-resetBead([0.30 -0.25]); nScan = 0; zeroCalls = [3 6];
-o6 = common; o6.axes = 'x'; o6.maxRounds = 1; o6.outDir = fullfile(tmp, 's6'); mkdir(o6.outDir);
+resetBead([0.30 -0.25]); nScan = 0; zeroCalls = [3 6]; scanT = [];
+o6 = common; o6.axes = 'x'; o6.maxRounds = 1; o6.outDir = fullfile(tmp, 's6'); mkdir(o6.outDir); o6.zeroWait_s = 0.5;
 res6 = alignStedTilt(o6);
 zeroCalls = [];
 d6 = dir(fullfile(o6.outDir, 'stedTilt_*'));
 T6 = readtable(fullfile(d6(1).folder, d6(1).name, 'scans.csv'), 'Delimiter', ',');
 check(nnz(strcmp(T6.status, 'not used')) == 2 && ~contains(res6.stopReason, 'incomplete'), ...
     sprintf('2 scans with zeros scanned again (%d "not used"): %s', nnz(strcmp(T6.status, 'not used')), res6.stopReason));
+gap6 = diff(scanT);
+check(numel(gap6) >= 6 && all(gap6([3 6]) >= 0.5) && all(gap6([1 2 4 5]) < 0.5), sprintf(['it waited zeroWait_s ' ...
+    '(0.5 s) before each repeat only: gaps between scans %s s'], mat2str(round(gap6(1:min(end, 7)), 2))));
 
 % ---------------- 7. always zeros: stops, nothing moves ----------------
 resetBead([0.30 -0.25]); zeroAll = true;
@@ -151,7 +154,7 @@ if ok, fprintf('ALL CHECKS PASSED\n'); end
 
     % ----------------------------------------------------------------
     function S = fakeScan(kind, c, oo)
-        nScan = nScan + 1; kinds{end + 1} = kind;
+        nScan = nScan + 1; kinds{end + 1} = kind; scanT(end + 1) = toc(t00);
         track();
         [lean, pos] = truth();
         if nScan >= jumpAt, pos = pos + [1.4 1.4 0]; end

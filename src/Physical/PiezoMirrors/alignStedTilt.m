@@ -47,7 +47,9 @@ function res = alignStedTilt(opts)
 %   scans, + 1 nm per mirror step moved), points 25 (the same number of
 %   points on x, y and z, in every scan: xy 25 x 25, xz and yz 25 x 25),
 %   xyWindow 4.4 um, tiltWindow [3 4.5] um (sideways, z), pixelTime
-%   0.005 s, fastScan false, autoSave [] (= the GUI's box), scanRetries 2,
+%   0.005 s, fastScan false, autoSave [] (= the GUI's box), scanRetries 2
+%   (a scan with zeros is taken again, up to 2 more times), zeroWait_s 10
+%   (it waits this many seconds first; STOP works while it waits),
 %   settle_s 0.2, ask true, answerFcn [] (tests: answerFcn(P) returns 'go',
 %   'goall', 'back' or 'stay'), live true, outDir
 %   'C:\lab\piezoMirrorCalibration', json, stageName '', scanFcn [] (tests:
@@ -420,6 +422,7 @@ end
             if ~scanOk(S.img)
                 tries = tries + 1;
                 logScan('xy', 0, 'not used', S, [], sprintf('%d zero points%s', nnz(~(S.img > 0)), errNote(err)));
+                if tries <= o.scanRetries, zeroWait('xy', nnz(~(S.img > 0))); end
                 continue
             end
             X = xyMiddle(S.img, S.a, S.b, c(1:2));
@@ -455,6 +458,7 @@ end
             [S, err] = rawScan(kindNow, c);
             if ~scanOk(S.img)
                 logScan(kindNow, passNo, 'not used', S, [], sprintf('%d zero points%s', nnz(~(S.img > 0)), errNote(err)));
+                if t <= o.scanRetries, zeroWait(kindNow, nnz(~(S.img > 0))); end
                 continue
             end
             q = tiltSymmetry(S.img, S.a, S.b, struct('hint', [c(hIdx) c(3)]));
@@ -485,6 +489,21 @@ end
         end
         abort(sprintf('%s scan incomplete %d times in a row - the lab scanner keeps losing count; mirror left where it is', ...
             kindNow, 1 + o.scanRetries));
+    end
+
+    function zeroWait(kind, nZero)
+        % a scan came back with zeros (the scanner lost count): wait, then it
+        % is taken again; STOP ends the wait
+        if o.zeroWait_s <= 0, return; end
+        fprintf('      %s scan had %d zero points: waiting %g s, then scanning again\n', kind, nZero, o.zeroWait_s);
+        status(sprintf('%s scan had %d zero points - waiting %g s, then scanning again', kind, nZero, o.zeroWait_s), ...
+            'The lab scanner lost count (zero points). Nothing was moved. STOP ends the wait.');
+        tw = tic;
+        while toc(tw) < o.zeroWait_s
+            userStop();
+            if halted(), return; end
+            pause(min(0.2, max(0, o.zeroWait_s - toc(tw))));
+        end
     end
 
     function [S, msg] = rawScan(kind, cc)
@@ -869,7 +888,7 @@ o = struct('centre', [], 'z', [], 'mirror', 'sted1', 'mirrorAxes', [1 2], 'axes'
     'doneSym', 0.95, 'edgeDrop', 0.1, 'dimFrac', 0.3, 'step', 20, 'minStep', 5, 'maxStep', 80, 'maxTravel', 600, ...
     'maxScansPass', 40, 'tolLean', 0.03, 'tolSym', 0.03, 'maxGuide', 8, 'maxJump', 1.0, 'xyWindow', 4.4, ...
     'points', 25, 'tiltWindow', [3 4.5], 'pixelTime', 0.005, 'fastScan', false, ...
-    'autoSave', [], 'scanRetries', 2, 'settle_s', 0.2, 'ask', true, 'answerFcn', [], 'live', true, ...
+    'autoSave', [], 'scanRetries', 2, 'zeroWait_s', 10, 'settle_s', 0.2, 'ask', true, 'answerFcn', [], 'live', true, ...
     'outDir', 'C:\lab\piezoMirrorCalibration', 'json', PiezoMirrorGui.DEFAULT_JSON, 'stageName', '', 'scanFcn', []);
 fn = fieldnames(opts);
 for k = 1:numel(fn)
@@ -886,6 +905,9 @@ if ~any(strcmp(o.mirror, {'sted1', 'sted2'}))
 end
 if numel(o.mirrorAxes) ~= 2 || ~all(ismember(o.mirrorAxes, [1 2]))
     error('alignStedTilt:opts', 'mirrorAxes = [axis for xz, axis for yz], each 1 (x) or 2 (y).');
+end
+if ~isnumeric(o.zeroWait_s) || ~isscalar(o.zeroWait_s) || ~(o.zeroWait_s >= 0)
+    error('alignStedTilt:opts', 'zeroWait_s: seconds (0 or more) to wait before a scan with zeros is taken again.');
 end
 if ~isscalar(o.points) || o.points ~= round(o.points) || o.points < 9
     error('alignStedTilt:opts', 'points: one whole number (at least 9), used for x, y and z in every scan.');
