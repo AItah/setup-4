@@ -61,7 +61,17 @@ classdef ClassMCS2 < ClassStage
         tiltThetaXZ = 0
         tiltThetaYZ = 0
     end
-    
+
+    properties (Access = public)
+        % Slow scans: true (as before) = the scan axis has "forced slip"
+        % disabled during the scan; false = the controller's default, the
+        % axis may slip before a target so its piezo stops mid-range.
+        % Test of 17 Dec 2026: is the axis' own slip the 0.1-0.2 um sideways
+        % jump seen once per scan? Fast scans always keep it disabled.
+        % Back to true at every start (main).
+        scanForcedSlipOff = true
+    end
+
     methods (Static)
         function obj = create(stageStruct)
     
@@ -1370,7 +1380,12 @@ classdef ClassMCS2 < ClassStage
             SA_CTL_PKEY_POSITIONER_CONTROL_OPTIONS = 50462813; % 0x0302005D
             SA_CTL_POS_CTRL_OPT_BIT_CLEAR = 0; % clear control options  
             SA_CTL_POS_CTRL_OPT_BIT_FORCED_SLIP_DIS = 8; % Disables forced slip. When reaching a target position the channel will try to stop at approx. 50% of its step size.
-            if enable
+            if enable && ~obj.fastScan && ~obj.scanForcedSlipOff
+                % test (scanForcedSlipOff = false): the controller's default
+                fprintf('MCS2 scan: forced slip ON for the scan axis (scanForcedSlipOff = false)\n');
+                obj.SendCommand('SA_CTL_SetProperty_i32', obj.id, realScanAxis, ...
+                    SA_CTL_PKEY_POSITIONER_CONTROL_OPTIONS, SA_CTL_POS_CTRL_OPT_BIT_CLEAR);
+            elseif enable
                 obj.SendCommand('SA_CTL_SetProperty_i32', obj.id, realScanAxis, ...
                     SA_CTL_PKEY_POSITIONER_CONTROL_OPTIONS, SA_CTL_POS_CTRL_OPT_BIT_FORCED_SLIP_DIS);
             else
