@@ -27,6 +27,7 @@ classdef ClassMCS2 < ClassStage
         MAX_SCAN_SIZE = 9999;
         MINIMUM_PIXEL_TIME = 0.001;                 % in s
         SCAN_START_SETTLE_TIME = 2;                 % in s, wait at the scan start corner before line 1
+        LINE_APPROACH_DISTANCE = 3;                 % in um, line 1 is approached from this far back (0 = off)
 
         WARNING_PREVIOUS_SCAN_CANCELLED = '2D Scan is in progress! Previous scan was cancelled';
     end
@@ -1233,6 +1234,23 @@ classdef ClassMCS2 < ClassStage
             % settling for ~0.5 s, which its sensors don't show, and the
             % start of line 1 came out dark (15 Dec 2026). Go to line 1
             % now and wait, so line 1 starts on a settled stage.
+            %
+            % Line 1 is reached moving the same way as the lines will go
+            % (from LINE_APPROACH_DISTANCE back). The line axis used to come
+            % down to line 1 from the middle of the scan. Then, partway up
+            % the scan, the picture shifted sideways by 0.1-0.25 um from
+            % one line on (16-17 Dec 2026: in about half of the yz scans
+            % and some xz and xy scans; +x in xz, -y in yz; its place
+            % drifted from scan to scan, not with the bead). Probably the
+            % line axis' first stick-slip step in the new direction (not
+            % proven).
+            if obj.LINE_APPROACH_DISTANCE > 0 && numel(normalScanAxisVector) > 1
+                lineDir = sign(normalScanAxisVector(end) - normalScanAxisVector(1));
+                [negLim, posLim] = ReturnLimits(obj, normalScanAxis);
+                approachFrom = normalScanAxisVector(1) - lineDir * obj.LINE_APPROACH_DISTANCE;
+                approachFrom = min(max(approachFrom, negLim), posLim);
+                MovePrivate(obj, normalScanAxis, approachFrom);
+            end
             MovePrivate(obj, normalScanAxis, normalScanAxisVector(1));
             pause(obj.SCAN_START_SETTLE_TIME);
         end
