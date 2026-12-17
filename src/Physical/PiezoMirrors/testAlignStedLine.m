@@ -37,6 +37,7 @@ th1 = [0 0]; th2 = [0 0]; last = ctrl.getPosition(1:4);
 zPlanes = M.z0 + [-M.d M.d];
 nScan = 0; stopAt = inf; stopKind = 'now'; vStop = [];
 zeroCalls = []; zeroAll = false;     % line scans whose counting went wrong (zeros)
+brightPt = false;                    % one point 50 x the background in every scan (a bright bead)
 beadShift = @(n) [0 0];              % the bead moving in the sample, by scan number
 % (most cases: y only, one cycle of plane A then plane B)
 common = struct('zPlanes', zPlanes, 'centre', M.bead + [0.15 -0.1], 'scanFcn', @fakeScan, 'settle_s', 0, ...
@@ -240,6 +241,19 @@ res13 = alignStedLine(o13);
 check(nAsked == 1 && numel(res13.planes) >= 3 && all(strcmp({res13.planes.choice}, 'go')), ...
     sprintf('"Go, don''t ask again": asked %d time(s) in %d planes, all went to the middle', nAsked, numel(res13.planes)));
 
+% ---------------- 13. a very bright point in every scan (17 Dec): no line or scan thrown out ----------------
+% (last, so the cases above get the same random noise as before)
+resetOptics([0.1 0.2], [0.1 0.2]);
+nScan = 0; brightPt = true;
+o14 = common; o14.outDir = fullfile(tmp, 's14'); mkdir(o14.outDir);
+res14 = alignStedLine(o14);
+brightPt = false;
+d14 = dir(fullfile(o14.outDir, 'stedLine_*'));
+T14 = readtable(fullfile(d14(1).folder, d14(1).name, 'scans.csv'), 'Delimiter', ',');
+nNot14 = nnz(strcmp(T14.status, 'not used'));
+check(nNot14 == 0 && isempty(strfind(res14.stopReason, 'incomplete')) && numel(res14.planes) == 2, ...
+    sprintf('a point 50 x the background: %d scans "not used", run finished: %s', nNot14, res14.stopReason));
+
 fprintf('\n%d passed, %d failed\n', nPass, nFail);
 ok = nFail == 0;
 if ok, fprintf('ALL CHECKS PASSED\n'); end
@@ -277,6 +291,9 @@ if ok, fprintf('ALL CHECKS PASSED\n'); end
         isLine = any(oo.points == 1);
         if isLine && (zeroAll || ismember(nScan, zeroCalls))
             img(2:2:end) = 0;               % counting out of step: every other point 0
+        end
+        if brightPt
+            img(ceil(numel(img) / 2) + 1) = 50 * M.bg;   % a bright point near the middle
         end
         S = struct('img', img, 'xv', xv, 'yv', yv, 'z', z);
     end

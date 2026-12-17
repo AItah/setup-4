@@ -47,8 +47,9 @@ function res = alignStedLine(opts)
 % shadow is less than dimFrac as deep as at the plane's start counts as that
 % side's edge.
 %
-% Every scan is checked: a line with zeros or absurd values (the lab
-% scanner losing count) is scanned again (scanRetries), then the run stops.
+% Every scan is checked: a line with zeros (the lab scanner losing count)
+% is scanned again (scanRetries), then the run stops. A bright point never
+% makes a line bad (17 Dec 2026: no more "absurd" > 20 x median check).
 % Along the line the shadow's centre is measured on every line: when it is
 % more than followAt um from the line's centre, the next lines are centred
 % on it (the line moves only along itself; its other coordinate stays at
@@ -633,11 +634,12 @@ if ~isempty(runDir), fprintf('Saved to %s\n', runDir); end
             c2 = [0 0]; c2(ai) = lineC; c2(oi) = fixedC;
             [S, err] = rawScan('line', c2, z);
             p = S.p;
+            % only zeros or empty points make a line bad (the scanner losing
+            % count); a bright point never does - a bright bead on a dark
+            % background is far above the median (17 Dec 2026)
             bad = ~isfinite(p) | p <= 0;
-            med = median(p(~bad));
-            if isfinite(med), bad = bad | p > 20 * med; end
             if any(bad)
-                logScan('line', passNo, 'not used', S, [], sprintf('%d of %d points zero or absurd (scanner lost count%s)', ...
+                logScan('line', passNo, 'not used', S, [], sprintf('%d of %d points zero (scanner lost count%s)', ...
                     nnz(bad), numel(p), ifelse(isempty(err), '', ['; ' err])));
                 continue
             end
@@ -931,12 +933,12 @@ if ~isfinite(X.r), X.r = 0.6; end
 end
 
 function [ok, nDone, nTotal] = scanComplete(img)
-% an xy scan is complete when no line has an empty, zero or absurd pixel
-% (the lab scanner gives up or loses count part way)
+% an xy scan is complete when no line has an empty or zero pixel (the lab
+% scanner gives up or loses count part way). A bright pixel never makes a
+% line bad: the 20 x median "absurd" check threw out the bright bead's
+% rows on a dark background (17 Dec 2026) and was removed.
 img = double(img(:, :, 1));
 badPix = ~isfinite(img) | img <= 0;
-pos = img(~badPix);
-if ~isempty(pos), badPix = badPix | img > 20 * median(pos); end
 if size(img, 1) <= size(img, 2), bad = any(badPix, 2); else, bad = any(badPix, 1)'; end
 nTotal = numel(bad); nDone = nnz(~bad); ok = ~any(bad);
 end
