@@ -50,7 +50,7 @@ function res = alignStedTilt(opts)
 %   points on x, y and z, in every scan: xy 25 x 25, xz and yz 25 x 25),
 %   xyWindow 4.4 um, tiltWindow [3 4.5] um (sideways, z), pixelTime
 %   0.005 s, fastScan false, autoSave [] (= the GUI's box), scanRetries 2
-%   (a scan with zeros is taken again, up to 2 more times), zeroWait_s 10
+%   (a scan with zeros is taken again, up to 2 more times), zeroWait_s 30
 %   (it waits this many seconds first; STOP works while it waits),
 %   settle_s 0.2, ask true, answerFcn [] (tests: answerFcn(P) returns 'go',
 %   'goall', 'back' or 'stay'), live true, outDir
@@ -952,7 +952,7 @@ o = struct('centre', [], 'z', [], 'mirror', 'sted1', 'mirrorAxes', [1 2], 'axes'
     'doneSym', 0.95, 'edgeDrop', 0.1, 'dimFrac', 0.3, 'step', 20, 'minStep', 5, 'maxStep', 80, 'maxTravel', 600, ...
     'maxScansPass', 40, 'tolLean', 0.03, 'tolSym', 0.03, 'maxGuide', 8, 'maxJump', 1.0, 'xyWindow', 4.4, ...
     'points', 25, 'tiltWindow', [3 4.5], 'pixelTime', 0.005, 'fastScan', false, ...
-    'autoSave', [], 'scanRetries', 2, 'zeroWait_s', 10, 'jumpCheck', true, 'settle_s', 0.2, 'ask', true, 'answerFcn', [], 'live', true, ...
+    'autoSave', [], 'scanRetries', 2, 'zeroWait_s', 30, 'jumpCheck', true, 'settle_s', 0.2, 'ask', true, 'answerFcn', [], 'live', true, ...
     'outDir', 'C:\lab\piezoMirrorCalibration', 'json', PiezoMirrorGui.DEFAULT_JSON, 'stageName', '', 'scanFcn', []);
 fn = fieldnames(opts);
 for k = 1:numel(fn)
