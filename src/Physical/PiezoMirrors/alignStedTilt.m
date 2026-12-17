@@ -44,8 +44,9 @@ function res = alignStedTilt(opts)
 %   edgeDrop 0.1, dimFrac 0.3, step 20, minStep 5, maxStep 80, maxTravel
 %   600 (steps each way from the axis' start), maxScansPass 40, tolLean
 %   0.03, tolSym 0.03, maxGuide 8, maxJump 1.0 um (the bead between two
-%   scans, + 1 nm per mirror step moved), xyWindow 4.4 um, xyPoints 23,
-%   tiltWindow [3 4.5] um (sideways, z), tiltPoints [25 31], pixelTime
+%   scans, + 1 nm per mirror step moved), points 25 (the same number of
+%   points on x, y and z, in every scan: xy 25 x 25, xz and yz 25 x 25),
+%   xyWindow 4.4 um, tiltWindow [3 4.5] um (sideways, z), pixelTime
 %   0.005 s, fastScan false, autoSave [] (= the GUI's box), scanRetries 2,
 %   settle_s 0.2, ask true, answerFcn [] (tests: answerFcn(P) returns 'go',
 %   'goall', 'back' or 'stay'), live true, outDir
@@ -136,11 +137,11 @@ answer = '';            % a button's answer
 if o.live, V = makeView(); end
 
 settingsLine = sprintf(['mirror %s only (xz: its %s, yz: its %s); axes %s; aligned when both >= %.2f symmetry; ' ...
-    'edge = %.2f below the best; at most %d rounds, %d steps each way; steps %d (%d..%d); xy %.1f um %d x %d; ' ...
-    'xz/yz %.1f x %.1f um, %d x %d points; %g ms per point, %s scans'], o.mirror, axLetter(o.mirrorAxes(1)), ...
-    axLetter(o.mirrorAxes(2)), strjoin(axisList, ' then '), o.doneSym, o.edgeDrop, o.maxRounds, o.maxTravel, o.step, ...
-    o.minStep, o.maxStep, o.xyWindow, o.xyPoints, o.xyPoints, o.tiltWindow(1), o.tiltWindow(2), o.tiltPoints(1), ...
-    o.tiltPoints(2), 1000 * o.pixelTime, ifelse(o.fastScan, 'fast', 'slow'));
+    'edge = %.2f below the best; at most %d rounds, %d steps each way; steps %d (%d..%d); %d points on every ' ...
+    'axis (x, y, z); xy %.1f x %.1f um, xz/yz %.1f x %.1f um; %g ms per point, %s scans'], o.mirror, ...
+    axLetter(o.mirrorAxes(1)), axLetter(o.mirrorAxes(2)), strjoin(axisList, ' then '), o.doneSym, o.edgeDrop, ...
+    o.maxRounds, o.maxTravel, o.step, o.minStep, o.maxStep, o.points, o.xyWindow, o.xyWindow, o.tiltWindow(1), ...
+    o.tiltWindow(2), 1000 * o.pixelTime, ifelse(o.fastScan, 'fast', 'slow'));
 fprintf(['\nalignStedTilt: the bead at x %.3f, y %.3f, z %.3f um.\n%s\n' ...
     'Start counter: %s %s (to go back: PiezoMirrors.get(''%s'').moveTo(%s) - open loop)\n'], ...
     c(1), c(2), c(3), settingsLine, o.mirror, mat2str(startPos), o.mirror, mat2str(startPos));
@@ -491,9 +492,9 @@ end
         msg = ''; lastwarn('');
         oo = struct('pixelTime', o.pixelTime, 'fastScan', o.fastScan, 'autoSave', o.autoSave);
         if strcmp(kind, 'xy')
-            oo.window = [o.xyWindow o.xyWindow]; oo.points = [o.xyPoints o.xyPoints];
+            oo.window = [o.xyWindow o.xyWindow]; oo.points = [o.points o.points];
         else
-            oo.window = o.tiltWindow; oo.points = o.tiltPoints;
+            oo.window = o.tiltWindow; oo.points = [o.points o.points];
         end
         t0 = tic;
         try
@@ -867,7 +868,7 @@ function o = defaults(opts)
 o = struct('centre', [], 'z', [], 'mirror', 'sted1', 'mirrorAxes', [1 2], 'axes', 'xy', 'maxRounds', 4, ...
     'doneSym', 0.85, 'edgeDrop', 0.1, 'dimFrac', 0.3, 'step', 20, 'minStep', 5, 'maxStep', 80, 'maxTravel', 600, ...
     'maxScansPass', 40, 'tolLean', 0.03, 'tolSym', 0.03, 'maxGuide', 8, 'maxJump', 1.0, 'xyWindow', 4.4, ...
-    'xyPoints', 23, 'tiltWindow', [3 4.5], 'tiltPoints', [25 31], 'pixelTime', 0.005, 'fastScan', false, ...
+    'points', 25, 'tiltWindow', [3 4.5], 'pixelTime', 0.005, 'fastScan', false, ...
     'autoSave', [], 'scanRetries', 2, 'settle_s', 0.2, 'ask', true, 'answerFcn', [], 'live', true, ...
     'outDir', 'C:\lab\piezoMirrorCalibration', 'json', PiezoMirrorGui.DEFAULT_JSON, 'stageName', '', 'scanFcn', []);
 fn = fieldnames(opts);
@@ -885,6 +886,9 @@ if ~any(strcmp(o.mirror, {'sted1', 'sted2'}))
 end
 if numel(o.mirrorAxes) ~= 2 || ~all(ismember(o.mirrorAxes, [1 2]))
     error('alignStedTilt:opts', 'mirrorAxes = [axis for xz, axis for yz], each 1 (x) or 2 (y).');
+end
+if ~isscalar(o.points) || o.points ~= round(o.points) || o.points < 9
+    error('alignStedTilt:opts', 'points: one whole number (at least 9), used for x, y and z in every scan.');
 end
 end
 

@@ -64,6 +64,8 @@ check(~isempty(walked) && all([walked.reached]) && nTo >= numel(walked), sprintf
     'scans: %d to-best scans for %d walks, all reached'], nTo, numel(walked)));
 check(all(ismember(T1.kind, {'xy', 'xz', 'yz'})) && nnz(strcmp(T1.kind, 'xy')) >= 2, sprintf('scans.csv: %d scans (%d xy, %d xz, %d yz)', ...
     height(T1), nnz(strcmp(T1.kind, 'xy')), nnz(strcmp(T1.kind, 'xz')), nnz(strcmp(T1.kind, 'yz'))));
+check(all(T1.na == 25 & T1.nb == 25), sprintf('the same number of points on x, y and z in every scan: %s x %s', ...
+    mat2str(unique(T1.na)'), mat2str(unique(T1.nb)')));
 fprintf('%s\n', strjoin(arrayfun(@(P) P.resultLine, A1, 'UniformOutput', false), newline));
 
 % ---------------- 2. already straight: nothing moves ----------------
