@@ -1,0 +1,203 @@
+function ok = testAlignStedTilt(seed)
+% testAlignStedTilt - alignStedTilt offline: dummy mirrors (no hardware)
+% and a simulated BRIGHT bead whose lean in xz / yz follows the walking
+% mirror's x / y. The mirror's - steps count only 0.8 of its + steps (so
+% the counter alone cannot find the way back), and the bead moves with the
+% mirror (so every scan must be re-centred on it).
+%
+%   ok = testAlignStedTilt();      % seed 7
+%
+% Run with figures hidden: set(groot, 'DefaultFigureVisible', 'off').
+
+if nargin < 1 || isempty(seed), seed = 7; end
+rng(seed);
+nPass = 0; nFail = 0;
+tmp = tempname; mkdir(tmp);
+PiezoMirrors.close();
+cleanup = onCleanup(@() PiezoMirrors.close());
+
+cfg.positionFile = '';
+cfg.controllers = {struct('nickname', 'sted', 'serial', 'simSted', 'dummy', true, 'stepRate', 2000)};
+cfg.mirrors = { ...
+    struct('name', 'sted1', 'group', 'sted', 'controller', 'sted', 'channels', [1 2], 'maxSingleMove', 2000), ...
+    struct('name', 'sted2', 'group', 'sted', 'controller', 'sted', 'channels', [3 4], 'maxSingleMove', 2000)};
+PiezoMirrors.init(cfg);
+ctrl = PiezoMirrors.get('sted1').controller;
+
+% the bead: lean = L0 + gL * (effective mirror position); straight at
+% -L0 ./ gL = [-250 +250] steps of the walking mirror (symmetry ~0.7 at the start, as the red bead of 16 Dec)
+M = struct('bead', [3324.90 734.30 4906.50], 'L0', [0.30 -0.25], 'gL', [1.2e-3 1e-3], 'gPos', [0.0015 -0.0012], ...
+    'gZ', 0.0004, 'sig', 1500, 'pk', 970, 'bg', 30, 'wa', 0.7, 'wz', 1.7, 'minus', 0.8, 'lobe', 0.06);
+modelCh = [1 2];                 % the channels of the mirror that drives the bead (sted1)
+th = [0 0]; last = ctrl.getPosition(1:4);
+nScan = 0; zeroCalls = []; zeroAll = false; jumpAt = inf; noBead = false; kinds = {};
+common = struct('centre', M.bead(1:2) + [0.2 -0.15], 'z', M.bead(3) + 0.3, 'scanFcn', @fakeScan, 'settle_s', 0, ...
+    'outDir', '', 'live', false, 'answerFcn', @(P) 'go', 'maxRounds', 4);
+
+% ---------------- 1. both axes leaning: walk, find the best, steer there; aligned ----------------
+resetBead([0.30 -0.25]);
+[l0, p0] = truth();
+c0 = ctrl.getPosition(1:4);
+o1 = common; o1.outDir = tmp;
+res = alignStedTilt(o1);
+c1 = ctrl.getPosition(1:4);
+[l1, p1] = truth();
+check(isequal(c1(3:4), c0(3:4)) && all(c1(1:2) ~= c0(1:2)), ...
+    sprintf('only sted1 moved, both its axes: counters %s -> %s', mat2str(c0), mat2str(c1)));
+check(res.ok && contains(res.stopReason, 'aligned'), sprintf('aligned: %s', res.stopReason));
+check(all(abs(l1) <= 0.06), sprintf('true lean xz %+.3f -> %+.3f, yz %+.3f -> %+.3f', l0(1), l1(1), l0(2), l1(2)));
+A1 = res.axes;
+r1 = A1([A1.round] == 1 & ~[A1.skipped]);
+okEdges = ~isempty(r1) && all(arrayfun(@(P) contains(P.why1, 'the edge') && contains(P.why2, 'the edge'), r1));
+check(okEdges, sprintf('round 1: an edge on both sides of each axis (%s)', strjoin(arrayfun(@(P) ...
+    sprintf('%s: %s | %s', P.axis, P.why1, P.why2), r1, 'UniformOutput', false), ' || ')));
+check(all(abs(res.centre - p1) <= [0.15 0.15 0.2]), sprintf(['the scans followed the bead (it moved %.2f um): ' ...
+    'last centre %s, bead %s'], norm(p1 - p0), mat2str(res.centre, 6), mat2str(p1, 6)));
+d1 = dir(fullfile(tmp, 'stedTilt_*'));
+fl = dir(fullfile(d1(1).folder, d1(1).name));
+have = {fl.name};
+check(all(ismember({'scans.csv', 'summary.txt', 'result.mat'}, have)), sprintf('saved: %s', strjoin(have(3:end), ', ')));
+T1 = readtable(fullfile(d1(1).folder, d1(1).name, 'scans.csv'), 'Delimiter', ',');
+walked = A1(~[A1.skipped] & strcmp({A1.choice}, 'go'));
+nTo = nnz(strcmp(T1.pass, 'to-best'));
+check(~isempty(walked) && all([walked.reached]) && nTo >= numel(walked), sprintf(['to the best point steered by ' ...
+    'scans: %d to-best scans for %d walks, all reached'], nTo, numel(walked)));
+check(all(ismember(T1.kind, {'xy', 'xz', 'yz'})) && nnz(strcmp(T1.kind, 'xy')) >= 2, sprintf('scans.csv: %d scans (%d xy, %d xz, %d yz)', ...
+    height(T1), nnz(strcmp(T1.kind, 'xy')), nnz(strcmp(T1.kind, 'xz')), nnz(strcmp(T1.kind, 'yz'))));
+fprintf('%s\n', strjoin(arrayfun(@(P) P.resultLine, A1, 'UniformOutput', false), newline));
+
+% ---------------- 2. already straight: nothing moves ----------------
+resetBead([0.01 -0.01]);
+c0 = ctrl.getPosition(1:4); nScan = 0;
+res2 = alignStedTilt(common);
+check(res2.ok && isequal(ctrl.getPosition(1:4), c0) && nScan <= 6, sprintf('already straight: %s; %d scans, nothing moved', ...
+    res2.stopReason, nScan));
+
+% ---------------- 3. answer "back": back to the start lean ----------------
+resetBead([0.30 -0.25]);
+o3 = common; o3.axes = 'x'; o3.maxRounds = 1; o3.answerFcn = @(P) 'back';
+res3 = alignStedTilt(o3);
+l3 = truth();
+check(abs(l3(1) - 0.30) <= 0.05 && strcmp(res3.axes(1).choice, 'back'), sprintf('answer "back": true xz lean %+.3f (start +0.30)', l3(1)));
+
+% ---------------- 4. answer "stay": no move to the best ----------------
+resetBead([0.30 -0.25]);
+o4 = common; o4.axes = 'x'; o4.maxRounds = 1; o4.answerFcn = @(P) 'stay'; o4.outDir = fullfile(tmp, 's4'); mkdir(o4.outDir);
+alignStedTilt(o4);
+d4 = dir(fullfile(o4.outDir, 'stedTilt_*'));
+T4 = readtable(fullfile(d4(1).folder, d4(1).name, 'scans.csv'), 'Delimiter', ',');
+check(~any(strcmp(T4.pass, 'to-best')), sprintf('answer "stay": %d to-best scans', nnz(strcmp(T4.pass, 'to-best'))));
+
+% ---------------- 5. no bead: stops at the xy scan, nothing moves ----------------
+resetBead([0.30 -0.25]); noBead = true;
+c0 = ctrl.getPosition(1:4);
+res5 = alignStedTilt(common);
+noBead = false;
+check(contains(res5.stopReason, 'no bright bead in the xy scan') && isequal(ctrl.getPosition(1:4), c0) && ~res5.ok, ...
+    sprintf('no bead: "%s", nothing moved', res5.stopReason));
+
+% ---------------- 6. two scans lose count (zeros): scanned again, run goes on ----------------
+resetBead([0.30 -0.25]); nScan = 0; zeroCalls = [3 6];
+o6 = common; o6.axes = 'x'; o6.maxRounds = 1; o6.outDir = fullfile(tmp, 's6'); mkdir(o6.outDir);
+res6 = alignStedTilt(o6);
+zeroCalls = [];
+d6 = dir(fullfile(o6.outDir, 'stedTilt_*'));
+T6 = readtable(fullfile(d6(1).folder, d6(1).name, 'scans.csv'), 'Delimiter', ',');
+check(nnz(strcmp(T6.status, 'not used')) == 2 && ~contains(res6.stopReason, 'incomplete'), ...
+    sprintf('2 scans with zeros scanned again (%d "not used"): %s', nnz(strcmp(T6.status, 'not used')), res6.stopReason));
+
+% ---------------- 7. always zeros: stops, nothing moves ----------------
+resetBead([0.30 -0.25]); zeroAll = true;
+c0 = ctrl.getPosition(1:4);
+res7 = alignStedTilt(common);
+zeroAll = false;
+check(contains(res7.stopReason, 'incomplete') && isequal(ctrl.getPosition(1:4), c0), sprintf('always zeros: "%s", nothing moved', ...
+    res7.stopReason));
+
+% ---------------- 8. the bead jumps (another bead): stops ----------------
+resetBead([0.30 -0.25]); nScan = 0; jumpAt = 7;
+res8 = alignStedTilt(common);
+jumpAt = inf;
+check(contains(res8.stopReason, 'jumped') && ~res8.ok, sprintf('the bead jumped: "%s"', res8.stopReason));
+
+% ---------------- 9. mirror sted2: only sted2 moves ----------------
+resetBead([0.30 -0.25]); modelCh = [3 4]; last = ctrl.getPosition(1:4);
+c0 = ctrl.getPosition(1:4);
+o9 = common; o9.mirror = 'sted2';
+res9 = alignStedTilt(o9);
+c9 = ctrl.getPosition(1:4);
+l9 = truth();
+modelCh = [1 2]; last = ctrl.getPosition(1:4);
+check(isequal(c9(1:2), c0(1:2)) && all(c9(3:4) ~= c0(3:4)) && res9.ok && all(abs(l9) <= 0.06), ...
+    sprintf('mirror sted2: only sted2 moved (%s -> %s), %s, lean %s', mat2str(c0), mat2str(c9), res9.stopReason, mat2str(l9, 2)));
+
+% ---------------- 10. axes 'x': only xz, only the mirror's x ----------------
+resetBead([0.30 -0.25]); kinds = {};
+c0 = ctrl.getPosition(1:4);
+o10 = common; o10.axes = 'x';
+res10 = alignStedTilt(o10);
+c10 = ctrl.getPosition(1:4);
+check(all(ismember(kinds, {'xy', 'xz'})) && c10(2) == c0(2) && c10(1) ~= c0(1) && res10.ok, ...
+    sprintf('axes x: scans %s only, only sted1 x moved: %s', strjoin(unique(kinds), '/'), res10.stopReason));
+
+fprintf('\n%d passed, %d failed\n', nPass, nFail);
+ok = nFail == 0;
+if ok, fprintf('ALL CHECKS PASSED\n'); end
+
+    % ----------------------------------------------------------------
+    function S = fakeScan(kind, c, oo)
+        nScan = nScan + 1; kinds{end + 1} = kind;
+        track();
+        [lean, pos] = truth();
+        if nScan >= jumpAt, pos = pos + [1.4 1.4 0]; end
+        vis = exp(-sum(th.^2) / (2 * M.sig^2));
+        hw = oo.window / 2;
+        switch kind
+            case 'xy', ca = c(1); cb = c(2);
+            case 'xz', ca = c(1); cb = c(3);
+            case 'yz', ca = c(2); cb = c(3);
+        end
+        a = ca + linspace(-hw(1), hw(1), oo.points(1));
+        b = cb + linspace(-hw(2), hw(2), oo.points(2));
+        [A, B] = meshgrid(a, b);
+        switch kind
+            case 'xy'
+                spot = exp(-4 * log(2) * ((A - pos(1)).^2 + (B - pos(2)).^2) / 0.6^2);
+            otherwise
+                k = 1 + strcmp(kind, 'yz');
+                dz = B - pos(3);
+                u = (A - pos(k)) - lean(k) * dz;
+                spot = exp(-4 * log(2) * (u.^2 / M.wa^2 + dz.^2 / M.wz^2)) + ...
+                    M.lobe * exp(-((u - 0.55).^2 + dz.^2 / 4) / (2 * 0.2^2));
+        end
+        img0 = M.bg + ~noBead * vis * M.pk * spot;
+        img = max(img0 + sqrt(img0 / 5) .* randn(size(img0)), 1);      % kcps; 5 ms: counts = 5 x kcps
+        if zeroAll || ismember(nScan, zeroCalls), img(3, 2:2:end) = 0; end
+        S = struct('img', img, 'a', a, 'b', b);
+    end
+
+    function track()
+        p = ctrl.getPosition(1:4);
+        d = p(modelCh) - last(modelCh);
+        th = th + d .* (d > 0) + M.minus * d .* (d < 0);
+        last = p;
+    end
+
+    function [lean, pos] = truth()
+        track();
+        lean = M.L0 + M.gL .* th;
+        pos = M.bead + [M.gPos .* th, M.gZ * th(1)];
+    end
+
+    function resetBead(L0)
+        M.L0 = L0; th = [0 0]; last = ctrl.getPosition(1:4);
+    end
+
+    function check(cond, msg)
+        if cond
+            nPass = nPass + 1; fprintf('  ok    %s\n', msg);
+        else
+            nFail = nFail + 1; fprintf('  FAIL  %s\n', msg);
+        end
+    end
+end
