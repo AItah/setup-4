@@ -17,7 +17,9 @@ function res = alignStedTilt(opts)
 %        lean     - how many um the bead moves sideways per um up in z
 %                   (signed, 0 = straight); used to steer.
 %      EVERY xz / yz scan centres the next one on the bead (x or y, and z):
-%      the mirror moves the bead too.
+%      the mirror moves the bead too. A scan whose picture jumps sideways
+%      from one line on (the stage, not the bead: rowJump) is taken again;
+%      on the last try the jump is taken out of the picture.
 %   3. symmetry already >= doneSym: nothing to do on this axis this round.
 %   4. pass 1: the mirror steps + (one scan per step) until the symmetry is
 %      edgeDrop below the best seen so far (the edge), the bead is dimmer
@@ -87,6 +89,9 @@ if isempty(o.scanFcn)
     end
     stageName = o.stageName;
     if isempty(stageName), stageName = scanner.mStageName; end
+    if (isempty(stageName) || (isnumeric(stageName) && isnan(stageName))) && ~isempty(getObjByName(ClassMCS2.NAME))
+        stageName = ClassMCS2.NAME;         % no stage chosen in the GUI yet (e.g. after a restart): Setup 4's stage
+    end
     if isempty(stageName) || (isnumeric(stageName) && isnan(stageName))
         error('alignStedTilt:stage', 'No stage selected: choose the stage in the GUI (or give stageName).');
     end
@@ -461,8 +466,23 @@ end
                 if t <= o.scanRetries, zeroWait(kindNow, nnz(~(S.img > 0))); end
                 continue
             end
+            jumpNote = '';
+            if o.jumpCheck
+                J = rowJump(S.img, S.a, S.b);
+                if J.found
+                    jw = sprintf('the picture jumped %+.2f um in %s between z %.2f and %.2f (the stage, not the bead)', ...
+                        J.shift, axLetter(hIdx), J.b(1), J.b(2));
+                    if t <= o.scanRetries
+                        logScan(kindNow, passNo, 'not used', S, [], [jw ' - scanned again']);
+                        fprintf('      %s: scanning again\n', jw);
+                        continue
+                    end
+                    S.img = J.img;
+                    jumpNote = [jw ' - taken out of the picture (last try)'];
+                end
+            end
             q = tiltSymmetry(S.img, S.a, S.b, struct('hint', [c(hIdx) c(3)]));
-            note = ''; stopNote = '';
+            note = jumpNote; stopNote = '';
             if ~q.lost
                 newC = c; newC(hIdx) = q.c(1); newC(3) = q.c(2); newC = snapC(newC);
                 lastShift = norm(newC([hIdx 3]) - c([hIdx 3]));
@@ -472,8 +492,9 @@ end
                         'steps: another bead?)'], lastShift, lim, movedSince);
                 else
                     if lastShift >= 0.01
-                        note = sprintf('next scan centred on the bead: %s %.2f -> %.2f, z %.2f -> %.2f', ...
+                        cn = sprintf('next scan centred on the bead: %s %.2f -> %.2f, z %.2f -> %.2f', ...
                             axLetter(hIdx), c(hIdx), newC(hIdx), c(3), newC(3));
+                        if isempty(jumpNote), note = cn; else, note = [jumpNote '; ' cn]; end
                     end
                     c = newC;
                 end
@@ -825,6 +846,49 @@ X.c = [sum(Xg(:) .* W(:)) sum(Yg(:) .* W(:))] / sum(W(:));
 X.lost = false;
 end
 
+function J = rowJump(img, a, b)
+% A sudden sideways shift of the whole picture between two lines (rows),
+% kept from that line on: the stage jumped, not the bead (16-17 Dec 2026:
+% 0.1-0.25 um in one line, against ~0.02-0.06 um between other lines).
+% Each pair of bright rows is cross-correlated; a jump is a shift (less
+% the bead's usual step between lines) of at least 0.08 um and 0.6 pixel
+% and 4 x the typical scatter of the steps.
+% J.found, J.shift (um along a), J.row, J.b = [b before, b after], and
+% J.img = the picture with the rows after the jump moved back.
+J = struct('found', false, 'shift', 0, 'row', NaN, 'b', [NaN NaN], 'img', img);
+D = img - median(img(:)); pk = max(D(:));
+if ~(pk > 0) || size(img, 1) < 5 || numel(a) < 7, return; end
+da = a(2) - a(1); maxLag = min(6, numel(a) - 3);
+P = max(D, 0); n = size(img, 1) - 1; sh = nan(n, 1);
+for k = 1:n
+    if max(D(k, :)) < 0.3 * pk || max(D(k + 1, :)) < 0.3 * pk, continue; end
+    u = P(k, :); v = P(k + 1, :);
+    cc = zeros(1, 2 * maxLag + 1);
+    for L = -maxLag:maxLag                      % cc(L) = sum u(i) v(i + L)
+        if L >= 0, cc(L + maxLag + 1) = sum(u(1:end - L) .* v(1 + L:end));
+        else, cc(L + maxLag + 1) = sum(u(1 - L:end) .* v(1:end + L)); end
+    end
+    [~, j] = max(cc); dl = 0;
+    if j > 1 && j < numel(cc)
+        den = cc(j - 1) - 2 * cc(j) + cc(j + 1);
+        if den < 0, dl = 0.5 * (cc(j - 1) - cc(j + 1)) / den; end
+    end
+    sh(k) = (j - maxLag - 1 + dl) * da;
+end
+ok = isfinite(sh);
+if nnz(ok) < 4, return; end
+dev = sh - median(sh(ok));                  % without the bead's usual step from line to line (its lean)
+spread = median(abs(dev(ok)));
+cand = find(ok & abs(dev) >= max(0.6 * abs(da), 0.08) & abs(dev) >= 4 * max(spread, 0.01));
+if isempty(cand), return; end
+[~, m] = max(abs(dev(cand))); k = cand(m);
+J.found = true; J.row = k; J.shift = dev(k); J.b = [b(k) b(k + 1)];
+bgv = median(img(:));
+for r = k + 1:size(img, 1)
+    J.img(r, :) = interp1(a, img(r, :), a + J.shift, 'linear', bgv);
+end
+end
+
 function ok = scanOk(img)
 % a scan is used when no point is empty or zero (the lab scanner losing
 % count). A bright point never makes it bad.
@@ -888,7 +952,7 @@ o = struct('centre', [], 'z', [], 'mirror', 'sted1', 'mirrorAxes', [1 2], 'axes'
     'doneSym', 0.95, 'edgeDrop', 0.1, 'dimFrac', 0.3, 'step', 20, 'minStep', 5, 'maxStep', 80, 'maxTravel', 600, ...
     'maxScansPass', 40, 'tolLean', 0.03, 'tolSym', 0.03, 'maxGuide', 8, 'maxJump', 1.0, 'xyWindow', 4.4, ...
     'points', 25, 'tiltWindow', [3 4.5], 'pixelTime', 0.005, 'fastScan', false, ...
-    'autoSave', [], 'scanRetries', 2, 'zeroWait_s', 10, 'settle_s', 0.2, 'ask', true, 'answerFcn', [], 'live', true, ...
+    'autoSave', [], 'scanRetries', 2, 'zeroWait_s', 10, 'jumpCheck', true, 'settle_s', 0.2, 'ask', true, 'answerFcn', [], 'live', true, ...
     'outDir', 'C:\lab\piezoMirrorCalibration', 'json', PiezoMirrorGui.DEFAULT_JSON, 'stageName', '', 'scanFcn', []);
 fn = fieldnames(opts);
 for k = 1:numel(fn)

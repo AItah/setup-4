@@ -30,7 +30,7 @@ M = struct('bead', [3324.90 734.30 4906.50], 'L0', [0.30 -0.25], 'gL', [1.2e-3 1
     'gZ', 0.0004, 'sig', 1500, 'pk', 970, 'bg', 30, 'wa', 0.7, 'wz', 1.7, 'minus', 0.8, 'lobe', 0.06);
 modelCh = [1 2];                 % the channels of the mirror that drives the bead (sted1)
 th = [0 0]; last = ctrl.getPosition(1:4);
-nScan = 0; zeroCalls = []; zeroAll = false; jumpAt = inf; noBead = false; kinds = {}; t00 = tic; scanT = [];
+nScan = 0; zeroCalls = []; zeroAll = false; jumpAt = inf; noBead = false; kinds = {}; t00 = tic; scanT = []; slipCalls = []; slipAll = false;
 common = struct('centre', M.bead(1:2) + [0.2 -0.15], 'z', M.bead(3) + 0.3, 'scanFcn', @fakeScan, 'settle_s', 0, ...
     'outDir', '', 'live', false, 'answerFcn', @(P) 'go', 'maxRounds', 4, 'zeroWait_s', 0);
 
@@ -69,6 +69,7 @@ check(all(T1.na == 25 & T1.nb == 25), sprintf('the same number of points on x, y
 iXz = find(strcmp(T1.kind, 'xz'), 1); iYz = find(strcmp(T1.kind, 'yz'), 1);
 check(height(T1) >= 2 && strcmp(T1.kind{1}, 'xy') && strcmp(T1.kind{2}, 'yz') && ~isempty(iXz) && iXz > iYz ...
     && strcmp(T1.kind{iXz - 1}, 'xy'), sprintf('yz first, then xy + xz: scans %s ...', strjoin(T1.kind(1:min(end, iXz))', ' ')));
+check(~any(contains(string(T1.note), 'picture jumped')), sprintf('no stage jump seen in %d scans without one', height(T1)));
 fprintf('%s\n', strjoin(arrayfun(@(P) P.resultLine, A1, 'UniformOutput', false), newline));
 
 % ---------------- 2. already straight: nothing moves ----------------
@@ -148,6 +149,31 @@ c10 = ctrl.getPosition(1:4);
 check(all(ismember(kinds, {'xy', 'xz'})) && c10(2) == c0(2) && c10(1) ~= c0(1) && res10.ok, ...
     sprintf('axes x: scans %s only, only sted1 x moved: %s', strjoin(unique(kinds), '/'), res10.stopReason));
 
+% ---------------- 11. two scans with a stage jump: scanned again, run goes on ----------------
+resetBead([0.30 -0.25]); nScan = 0; slipCalls = [2 5];
+o11 = common; o11.axes = 'x'; o11.maxRounds = 1; o11.outDir = fullfile(tmp, 's11'); mkdir(o11.outDir);
+res11 = alignStedTilt(o11);
+slipCalls = [];
+d11 = dir(fullfile(o11.outDir, 'stedTilt_*'));
+T11 = readtable(fullfile(d11(1).folder, d11(1).name, 'scans.csv'), 'Delimiter', ',');
+n11 = nnz(strcmp(T11.status, 'not used') & contains(string(T11.note), 'picture jumped'));
+check(n11 == 2 && nnz(strcmp(T11.status, 'not used')) == 2 && res11.ok, sprintf(['2 scans with a stage jump (-0.22 um) ' ...
+    'scanned again: %d "not used" for a jump; %s'], n11, res11.stopReason));
+
+% ---------------- 12. every scan jumps: the last try is used with the jump taken out ----------------
+resetBead([0.30 -0.25]); nScan = 0; slipAll = true;
+o12 = common; o12.axes = 'x'; o12.maxRounds = 1; o12.answerFcn = @(P) 'stay'; o12.maxScansPass = 2;
+o12.outDir = fullfile(tmp, 's12'); mkdir(o12.outDir);
+res12 = alignStedTilt(o12);
+slipAll = false;
+d12 = dir(fullfile(o12.outDir, 'stedTilt_*'));
+T12 = readtable(fullfile(d12(1).folder, d12(1).name, 'scans.csv'), 'Delimiter', ',');
+u12 = strcmp(T12.status, 'used') & strcmp(T12.kind, 'xz');
+st12 = find(u12 & strcmp(T12.pass, 'start'), 1);
+l12 = NaN; if ~isempty(st12), l12 = T12.lean(st12); end
+check(~isempty(st12) && contains(string(T12.note(st12)), 'taken out') && abs(l12 - 0.30) <= 0.06, ...
+    sprintf('every scan jumps: the start scan used with the jump taken out, lean %+.3f (true +0.30)', l12));
+
 fprintf('\n%d passed, %d failed\n', nPass, nFail);
 ok = nFail == 0;
 if ok, fprintf('ALL CHECKS PASSED\n'); end
@@ -175,6 +201,7 @@ if ok, fprintf('ALL CHECKS PASSED\n'); end
                 k = 1 + strcmp(kind, 'yz');
                 dz = B - pos(3);
                 u = (A - pos(k)) - lean(k) * dz;
+                if slipAll || ismember(nScan, slipCalls), u = u + 0.22 * (B > pos(3) + 0.05); end   % the stage jumps -0.22 um
                 spot = exp(-4 * log(2) * (u.^2 / M.wa^2 + dz.^2 / M.wz^2)) + ...
                     M.lobe * exp(-((u - 0.55).^2 + dz.^2 / 4) / (2 * 0.2^2));
         end
