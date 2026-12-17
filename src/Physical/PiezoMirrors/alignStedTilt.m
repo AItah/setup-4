@@ -1,13 +1,13 @@
 function res = alignStedTilt(opts)
 % alignStedTilt - STED alignment on a BRIGHT gold bead with xz and yz
 % scans: ONE mirror (sted1 by default, the mirror closer to the sample) is
-% walked until the bead stands straight (symmetric) in xz, then in yz.
+% walked until the bead stands straight (symmetric) in yz, then in xz.
 % The other STED mirror is never moved.
 %
 %   res = alignStedTilt(struct('centre', [3324.93 734.28], 'z', 4906.5));
 %   res = alignStedTilt(struct('centre', [3324.93 734.28], 'z', 4906.5, 'axes', 'x'));   % xz only
 %
-% Per round, first xz (the mirror's x), then yz (the mirror's y):
+% Per round, first yz (the mirror's y), then xz (the mirror's x):
 %   1. xy scan at the bead's z: the bead's middle (x, y).
 %   2. xz scan through the middle (yz: through the middle's x), measured
 %      with tiltSymmetry:
@@ -39,8 +39,8 @@ function res = alignStedTilt(opts)
 %
 % Options (struct): centre [x y] and z (um, the bead; default the stage's
 %   position), mirror 'sted1', mirrorAxes [1 2] (the mirror's axis that
-%   moves for xz and for yz), axes 'xy' ('x' = xz only, 'y' = yz only;
-%   the order is the order of the letters), maxRounds 4, doneSym 0.85,
+%   moves for xz and for yz), axes 'yx' ('xy' = xz first, 'x' = xz only, 'y' = yz only;
+%   the order is the order of the letters), maxRounds 4, doneSym 0.95,
 %   edgeDrop 0.1, dimFrac 0.3, step 20, minStep 5, maxStep 80, maxTravel
 %   600 (steps each way from the axis' start), maxScansPass 40, tolLean
 %   0.03, tolSym 0.03, maxGuide 8, maxJump 1.0 um (the bead between two
@@ -865,8 +865,8 @@ if c, v = a; else, v = b; end
 end
 
 function o = defaults(opts)
-o = struct('centre', [], 'z', [], 'mirror', 'sted1', 'mirrorAxes', [1 2], 'axes', 'xy', 'maxRounds', 4, ...
-    'doneSym', 0.85, 'edgeDrop', 0.1, 'dimFrac', 0.3, 'step', 20, 'minStep', 5, 'maxStep', 80, 'maxTravel', 600, ...
+o = struct('centre', [], 'z', [], 'mirror', 'sted1', 'mirrorAxes', [1 2], 'axes', 'yx', 'maxRounds', 4, ...
+    'doneSym', 0.95, 'edgeDrop', 0.1, 'dimFrac', 0.3, 'step', 20, 'minStep', 5, 'maxStep', 80, 'maxTravel', 600, ...
     'maxScansPass', 40, 'tolLean', 0.03, 'tolSym', 0.03, 'maxGuide', 8, 'maxJump', 1.0, 'xyWindow', 4.4, ...
     'points', 25, 'tiltWindow', [3 4.5], 'pixelTime', 0.005, 'fastScan', false, ...
     'autoSave', [], 'scanRetries', 2, 'settle_s', 0.2, 'ask', true, 'answerFcn', [], 'live', true, ...
@@ -878,7 +878,7 @@ for k = 1:numel(fn)
 end
 o.axes = lower(char(o.axes));
 if isempty(o.axes) || ~all(ismember(o.axes, 'xy')) || numel(unique(o.axes)) ~= numel(o.axes)
-    error('alignStedTilt:opts', 'axes: ''xy'' (default: xz then yz), ''yx'', ''x'' (xz only) or ''y'' (yz only).');
+    error('alignStedTilt:opts', 'axes: ''yx'' (default: yz then xz), ''xy'' (xz then yz), ''x'' (xz only) or ''y'' (yz only).');
 end
 o.mirror = lower(char(o.mirror));
 if ~any(strcmp(o.mirror, {'sted1', 'sted2'}))
