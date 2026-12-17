@@ -25,6 +25,14 @@ function q = lineSymmetry(p, xv, opts)
 % q.bg, q.noise  surface level and its noise per point (from the ends)
 % q.lost     true = no shadow clearly deeper than the noise
 % q.fold     [d; left; right] the folded halves (for the plots)
+%
+% opts.kind 'bright' (17 Dec 2026): the bead is a BRIGHT spot on a dark
+% background (the red bead of 16-17 Dec) instead of a shadow. Then xc is
+% the spot's peak (a parabola through its top, above 70% of its height:
+% the fold must not follow a one-sided tail), q.depth =
+% the brightest point - the background, q.lost = no spot clearly above the
+% noise. The balance is the same formula (+ = the left half brighter).
+% Default 'shadow' (as before).
 
 if nargin < 3 || isempty(opts), opts = struct(); end
 hint    = fieldOr(opts, 'hint', []);
@@ -32,6 +40,8 @@ searchR = fieldOr(opts, 'searchR', 1);
 rFold   = fieldOr(opts, 'rFold', 1.5);
 endFrac = fieldOr(opts, 'endFrac', 0.12);
 lostK   = fieldOr(opts, 'lostK', 8);
+bright  = strcmpi(fieldOr(opts, 'kind', 'shadow'), 'bright');
+sgn     = 1 - 2 * bright;              % shadow: +1 (bg - line), bright: -1 (line - bg)
 
 p = double(p(:)'); xv = double(xv(:)');
 if numel(p) ~= numel(xv), error('lineSymmetry:size', 'The line has %d points but %d positions.', numel(p), numel(xv)); end
@@ -46,25 +56,41 @@ sm = conv(p, ones(1, 3) / 3, 'same'); sm([1 end]) = p([1 end]);
 q = struct('xc', NaN, 'balance', NaN, 'A', NaN, 'depth', NaN, 'bg', bg, 'noise', noise, 'lost', true, ...
     'fold', zeros(3, 0), 'xMin', NaN);
 
-% darkest point (near the hint)
+% darkest point (near the hint) - the brightest for a bright bead
 w = true(1, n);
 if ~isempty(hint) && isfinite(hint), w = abs(xv - hint) <= searchR; end
 w([1:nEnd end-nEnd+1:end]) = false;
 if ~any(w), return; end
-t = sm; t(~w) = inf;
-[mn, k] = min(t);
+t = sgn * (bg - sm); t(~w) = -inf;     % depth of the shadow, or height of the spot
+[dk, k] = max(t);
 q.xMin = xv(k);
-q.depth = bg - mn;
+q.depth = dk;
 if q.depth < lostK * noise, return; end
 
-% centre: weighted centre of the shadow's depth around the darkest point,
-% three times (the rim does not pull it)
-aJ = max(-J, 0); aJ(aJ < 2 * noise) = 0;
+% centre: weighted centre of the shadow's depth (the spot's light) around
+% that point, three times (the rim does not pull it)
+aJ = max(-sgn * J, 0); aJ(aJ < 2 * noise) = 0;
 xc = xv(k);
-for it = 1:3
-    s = abs(xv - xc) <= min(rFold, 0.9);
-    if sum(aJ(s)) <= 0, break; end
-    xc = sum(xv(s) .* aJ(s)) / sum(aJ(s));
+if bright
+    % a bright spot: the fold goes at its PEAK (a parabola through the top
+    % of the spot, above 70% of its height). A weighted centre of the light
+    % would move towards a one-sided tail and hide the one-sidedness the
+    % balance has to show (17 Dec 2026).
+    top = sgn * (bg - sm) >= 0.7 * q.depth;
+    l = k; while l > 1 && top(l - 1), l = l - 1; end
+    r = k; while r < n && top(r + 1), r = r + 1; end
+    if r - l >= 2
+        cq = polyfit(xv(l:r) - xv(k), J(l:r), 2);
+        xp = xv(k) - cq(2) / (2 * cq(1));
+        if cq(1) < 0 && xp >= xv(l) && xp <= xv(r), xc = xp;
+        else, xc = sum(xv(l:r) .* J(l:r)) / sum(J(l:r)); end
+    end
+else
+    for it = 1:3
+        s = abs(xv - xc) <= min(rFold, 0.9);
+        if sum(aJ(s)) <= 0, break; end
+        xc = sum(xv(s) .* aJ(s)) / sum(aJ(s));
+    end
 end
 q.xc = xc;
 

@@ -37,7 +37,8 @@ th1 = [0 0]; th2 = [0 0]; last = ctrl.getPosition(1:4);
 zPlanes = M.z0 + [-M.d M.d];
 nScan = 0; stopAt = inf; stopKind = 'now'; vStop = [];
 zeroCalls = []; zeroAll = false;     % line scans whose counting went wrong (zeros)
-brightPt = false;                    % one point 50 x the background in every scan (a bright bead)
+brightPt = false;                    % one point 50 x the background in every scan (a hot pixel)
+brightBead = false;                  % the bead a bright spot on a dark background (the red bead, 17 Dec)
 beadShift = @(n) [0 0];              % the bead moving in the sample, by scan number
 % (most cases: y only, one cycle of plane A then plane B)
 common = struct('zPlanes', zPlanes, 'centre', M.bead + [0.15 -0.1], 'scanFcn', @fakeScan, 'settle_s', 0, ...
@@ -253,6 +254,33 @@ T14 = readtable(fullfile(d14(1).folder, d14(1).name, 'scans.csv'), 'Delimiter', 
 nNot14 = nnz(strcmp(T14.status, 'not used'));
 check(nNot14 == 0 && isempty(strfind(res14.stopReason, 'incomplete')) && numel(res14.planes) == 2, ...
     sprintf('a point 50 x the background: %d scans "not used", run finished: %s', nNot14, res14.stopReason));
+check(strcmp(res14.beadKind, 'shadow'), sprintf('the hot pixel does not make the shadow a bright bead (beadKind %s)', res14.beadKind));
+
+% ---------------- 14. a BRIGHT bead on a dark background (the red bead, 17 Dec) ----------------
+resetOptics([0.1 0.25], [0.1 0.3]);
+nScan = 0; brightBead = true;
+[aA0, aB0] = truthA(2);
+c0 = ctrl.getPosition(1:4);
+res15 = alignStedLine(common);
+[aA1, aB1] = truthA(2);
+pl = res15.planes;
+check(strcmp(res15.beadKind, 'bright') && numel(pl) == 2 && ~contains(res15.stopReason, {'no bead', 'no clear', 'lost'}), ...
+    sprintf('bright bead seen as bright, both planes done: %s', res15.stopReason));
+% (the balance of a bright spot jitters about 0.01-0.02 from line to line
+% with counting noise: within 0.02 of the target)
+check(numel(pl) == 2 && all([pl.done]) && all(abs([pl.bEnd] - [pl.target]) <= 0.02) && all(pl(1).edgesOk), sprintf(['bright bead: each plane ' ...
+    'to its target: A %+.3f -> %+.3f (target %+.3f), B %+.3f -> %+.3f (target %+.3f)'], pl(1).bStart, pl(1).bEnd, ...
+    pl(1).target, pl(end).bStart, pl(end).bEnd, pl(end).target));
+check(abs(aB1) < 0.5 * abs(aB0), sprintf('bright bead: true one-sidedness at plane B %+.2f -> %+.2f (plane A %+.2f -> %+.2f)', ...
+    aB0, aB1, aA0, aA1));
+% the same bright bead, forced 'shadow': stops at the xy scan, nothing moves
+resetOptics([0.1 0.25], [0.1 0.3]);
+nScan = 0; c0 = ctrl.getPosition(1:4);
+o16 = common; o16.beadKind = 'shadow';
+res16 = alignStedLine(o16);
+brightBead = false;
+check(contains(res16.stopReason, 'no bead shadow') && isequal(ctrl.getPosition(1:4), c0), ...
+    sprintf('bright bead with beadKind ''shadow'': "%s", counters unchanged', res16.stopReason));
 
 fprintf('\n%d passed, %d failed\n', nPass, nFail);
 ok = nFail == 0;
@@ -284,10 +312,18 @@ if ok, fprintf('ALL CHECKS PASSED\n'); end
         R = hypot(X - cxy(1), Y - cxy(2));
         cphi = (X - cxy(1)) ./ max(R, 1e-9); sphi = (Y - cxy(2)) ./ max(R, 1e-9);
         side = 1 + a(1) * cphi + a(2) * sphi;
-        shadow = M.depth * exp(-log(2) * (R / 0.6).^4) .* (1 - 0.3 * (side - 1));
-        rim = M.rim * exp(-(R - 1.1).^2 / (2 * 0.25^2)) .* side;
-        img = vis * M.bg * (1 - shadow + rim) + M.noise * randn(size(X));
-        img = max(img, 1);
+        if brightBead
+            % a bright spot (core FWHM 0.6 um, 970 kcps on 30) and a faint
+            % ring, brighter on its one-sided side (coma); counting noise
+            spot = exp(-log(2) * (R / 0.3).^2) + 0.3 * exp(-(R - 0.55).^2 / (2 * 0.18^2)) .* max(side, 0);
+            img0 = 30 + vis * 970 * spot;
+            img = max(img0 + sqrt(img0 / 5) .* randn(size(X)), 1);   % kcps; 5 ms: counts = 5 x kcps
+        else
+            shadow = M.depth * exp(-log(2) * (R / 0.6).^4) .* (1 - 0.3 * (side - 1));
+            rim = M.rim * exp(-(R - 1.1).^2 / (2 * 0.25^2)) .* side;
+            img = vis * M.bg * (1 - shadow + rim) + M.noise * randn(size(X));
+            img = max(img, 1);
+        end
         isLine = any(oo.points == 1);
         if isLine && (zeroAll || ismember(nScan, zeroCalls))
             img(2:2:end) = 0;               % counting out of step: every other point 0

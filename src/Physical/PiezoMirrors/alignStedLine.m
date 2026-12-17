@@ -23,7 +23,10 @@ function res = alignStedLine(opts)
 % A = zPlanes(1) with planeMirrors{1} (sted2), then plane B = zPlanes(2)
 % with planeMirrors{2} (sted1). Per plane:
 %   1. ONE xy scan at the plane: the middle of the bead's shadow and its
-%      circle (where the shadow is half as deep).
+%      circle (where the shadow is half as deep). A bright bead on a dark
+%      background (the red bead of 16-17 Dec) works the same way: the middle
+%      of its light and the circle where it is half as bright (beadKind:
+%      'auto' decides at the first xy scan; 'shadow' or 'bright' to force).
 %   2. a line scan along the axis through the middle (for 'y': along y, at
 %      the middle's x), from the middle -lineHalf to +lineHalf. The line is
 %      folded at the shadow's centre and the two halves are compared
@@ -70,7 +73,8 @@ function res = alignStedLine(opts)
 %   scanRetries 2, xyAfter false, ask true (before step 6), answerFcn []
 %   (tests: c = answerFcn(P, rec) returns 'go', 'goall', 'back' or 'stay'),
 %   settle_s 0.2, live true, liveView [], outDir
-%   'C:\lab\piezoMirrorCalibration', json, stageName '', scanFcn []
+%   'C:\lab\piezoMirrorCalibration', json, stageName '', beadKind 'auto'
+%   ('shadow', 'bright'), scanFcn []
 %   (tests: S = scanFcn(centre, z, oo) with S.img, S.xv, S.yv; a line has
 %   oo.points = [1 n] for y or [n 1] for x).
 % Saved in outDir\stedLine_<time>: scans.csv (one line per scan),
@@ -170,6 +174,7 @@ nScansAll = 0;          % every scan
 scanLog = {};
 iPass = 0; cyc = 0; plane = 1; z = o.zPlanes(1); m = mir{1}; cnt0 = 0; kPlane = 0;
 lineC = NaN; lineC0 = NaN; fixedC = NaN; H = NaN; nPts = 0; rFold = 1.5; depth0 = NaN;
+beadKind = lower(char(o.beadKind));     % 'auto' until the first xy scan has seen the bead
 movedSince = 0;         % mirror steps since the last line (for the jump check)
 rec = []; P = [];
 axisLog = {};           % one line per axis block: how many cycles, settled or not
@@ -233,6 +238,7 @@ res.counters = struct('start', start, 'final', struct('sted1', PiezoMirrors.get(
     'sted2', PiezoMirrors.get('sted2').getPosition()));
 res.nScans = nScansAll;
 res.scanLog = scanLog;
+res.beadKind = beadKind;            % 'shadow' or 'bright' (as measured), 'auto' = no bead seen
 res.outDir = runDir;
 res.summary = summaryText();
 fprintf('%s', res.summary);
@@ -264,7 +270,7 @@ if ~isempty(runDir), fprintf('Saved to %s\n', runDir); end
         end
 
         % ---- 1. one xy scan: the middle and the circle ----
-        say(1, {'xy scan at this plane: the middle of the bead''s shadow and its circle.'});
+        say(1, {sprintf('xy scan at this plane: the middle of the bead''s %s and its circle.', bw())});
         xyStart = xyFind(centre, 'xy');
         if isempty(xyStart), P.why = ifelse(isempty(abortWhy), 'stopped', abortWhy); finishPlane(); return; end
         centre = xyStart.c;
@@ -282,15 +288,15 @@ if ~isempty(runDir), fprintf('Saved to %s\n', runDir); end
                 xyStart.c(1), xyStart.c(2), xyStart.r, axName, axNames(oi), fixedC));
             if ~isempty(runDir), try, view.snapshot(fullfile(runDir, sprintf('plane%d_xy.png', kPlane))); catch, end, end
         end
-        say(1, {sprintf('The middle is at x %.2f, y %.2f um; the circle (half-deep shadow) has radius %.2f um.', ...
-            xyStart.c(1), xyStart.c(2), xyStart.r), sprintf(['From now on only lines along %s through the middle ' ...
+        say(1, {sprintf('The middle is at x %.2f, y %.2f um; the circle (%s) has radius %.2f um.', ...
+            xyStart.c(1), xyStart.c(2), ifelse(strcmp(beadKind, 'bright'), 'half as bright', 'half-deep shadow'), xyStart.r), sprintf(['From now on only lines along %s through the middle ' ...
             '(%s %.2f to %.2f um at %s = %.2f, %d points).'], axName, axName, lineC - H, lineC + H, axNames(oi), fixedC, nPts)});
 
         % ---- 2. the first line ----
         q = lineHere(0);
         if halted() || q.lost
-            if ~halted(), abort(sprintf('no clear shadow on the first line at plane %s - mirrors left where they are', ...
-                    planeName{plane})); end
+            if ~halted(), abort(sprintf('no clear %s on the first line at plane %s - mirrors left where they are', ...
+                    bw(), planeName{plane})); end
             P.why = abortWhy; finishPlane(); return
         end
         depth0 = q.depth;
@@ -371,11 +377,11 @@ if ~isempty(runDir), fprintf('Saved to %s\n', runDir); end
                 q = lineHere(passNo);
                 if halted(), break; end
                 if q.lost
-                    why = sprintf('%s side: the shadow was lost on the line.', sideName); break
+                    why = sprintf('%s side: the %s was lost on the line.', sideName, bw()); break
                 end
                 if q.depth < o.dimFrac * depth0
-                    why = sprintf('%s side: too dim (the shadow %.0f%% as deep as at the start).', sideName, ...
-                        100 * q.depth / depth0); break
+                    why = sprintf('%s side: too dim (the %s %.0f%% as %s as at the start).', sideName, bw(), ...
+                        100 * q.depth / depth0, ifelse(strcmp(beadKind, 'bright'), 'bright', 'deep')); break
                 end
                 b = q.balance;
                 away = abs(b) > abs(bPrev);
@@ -579,7 +585,7 @@ if ~isempty(runDir), fprintf('Saved to %s\n', runDir); end
             if ~isempty(runDir)
                 try, view.snapshot(fullfile(runDir, sprintf('plane%d.png', kPlane))); catch, end
                 try, saveLines(rec, cnt0, fullfile(runDir, sprintf('plane%d_lines.png', kPlane)), ...
-                        sprintf('plane %s (z = %.2f um), %s %s: every line, folded at the shadow''s centre', ...
+                        sprintf('plane %s (z = %.2f um), %s %s: every line, folded at the bead''s centre', ...
                         planeName{plane}, z, m.name, axName), sides); catch, end
                 save(fullfile(runDir, sprintf('plane%d.mat', kPlane)), 'P', 'rec', 'xyStart', 'xyEnd', '-v7');
             end
@@ -604,13 +610,22 @@ if ~isempty(runDir), fprintf('Saved to %s\n', runDir); end
                     ifelse(isempty(err), '', ['; scanner: ' err])));
                 continue
             end
-            X = findCircle(S.img, S.xv, S.yv, c);
+            X = findCircle(S.img, S.xv, S.yv, c, beadKind);
             X.c = snapC(X.c);
             logScan(label, 0, 'used', S, X, '');
             if X.lost
-                abort(sprintf('no bead shadow in the xy scan at plane %s (z %.2f um) - mirrors left where they are', ...
-                    planeName{plane}, z));
+                abort(sprintf('%s in the xy scan at plane %s (z %.2f um) - mirrors left where they are', ...
+                    noBeadWords(), planeName{plane}, z));
                 X = []; return
+            end
+            if strcmp(beadKind, 'auto')
+                % the first bead seen decides for the whole run
+                beadKind = X.kind;
+                kindMsg = sprintf(['The bead is %s (beadKind ''auto''): from now on every xy scan and line ' ...
+                    'is measured that way.'], ifelse(strcmp(beadKind, 'bright'), ...
+                    'a BRIGHT spot on a dark background', 'a DARK shadow on a bright surface'));
+                fprintf('   %s\n', kindMsg);
+                say(1, {kindMsg});
             end
             if norm(X.c - c) > 0.8 && ~recentred
                 fprintf('      (the middle is %.2f um from the window''s centre: once more, centred on it)\n', norm(X.c - c));
@@ -643,7 +658,8 @@ if ~isempty(runDir), fprintf('Saved to %s\n', runDir); end
                     nnz(bad), numel(p), ifelse(isempty(err), '', ['; ' err])));
                 continue
             end
-            q = lineSymmetry(p, S.pos, struct('hint', lineC, 'searchR', 1, 'rFold', rFold));
+            q = lineSymmetry(p, S.pos, struct('hint', lineC, 'searchR', 1, 'rFold', rFold, ...
+                'kind', ifelse(strcmp(beadKind, 'bright'), 'bright', 'shadow')));
             gPrev = find(isfinite(rec.xc), 1, 'last');
             rec.cnt(end + 1, 1) = axisCounter(); rec.b(end + 1, 1) = q.balance; rec.A(end + 1, 1) = q.A;
             rec.xc(end + 1, 1) = q.xc; rec.depth(end + 1, 1) = q.depth; rec.bg(end + 1, 1) = q.bg;
@@ -655,21 +671,21 @@ if ~isempty(runDir), fprintf('Saved to %s\n', runDir); end
             if ~q.lost
                 jumpLim = o.maxJump + 0.001 * movedSince;    % (+1 nm per mirror step since the last line)
                 if ~isempty(gPrev) && abs(q.xc - rec.xc(gPrev)) > jumpLim
-                    stopNote = sprintf(['the shadow jumped %+.2f um along the line since the last line (more than ' ...
-                        '%.2f um after %d mirror steps: another bead?)'], q.xc - rec.xc(gPrev), jumpLim, movedSince);
+                    stopNote = sprintf(['the %s jumped %+.2f um along the line since the last line (more than ' ...
+                        '%.2f um after %d mirror steps: another bead?)'], bw(), q.xc - rec.xc(gPrev), jumpLim, movedSince);
                 elseif abs(q.xc - lineC0) > o.maxShift
-                    stopNote = sprintf(['the shadow is %+.2f um from the xy scan''s middle along the line (more than ' ...
-                        '%.1f um: drift or another bead)'], q.xc - lineC0, o.maxShift);
+                    stopNote = sprintf(['the %s is %+.2f um from the xy scan''s middle along the line (more than ' ...
+                        '%.1f um: drift or another bead)'], bw(), q.xc - lineC0, o.maxShift);
                 elseif abs(q.xc - lineC) > o.followAt
-                    note = sprintf('the line follows the shadow: centre %s %.2f -> %.2f um', axName, lineC, snapC(q.xc));
+                    note = sprintf('the line follows the %s: centre %s %.2f -> %.2f um', bw(), axName, lineC, snapC(q.xc));
                     lineC = snapC(q.xc);
                 end
             end
             movedSince = 0;
             logScan('line', passNo, 'used', S, q, strtrim([note ' ' stopNote]));
             if ~isempty(view)
-                view.showLine(S.pos, p, q, sprintf('line %d (%s): balance %+.3f (%s), shadow at %s %.2f um', ...
-                    numel(rec.cnt), passName(passNo), q.balance, balanceWords(q.balance), axName, q.xc));
+                view.showLine(S.pos, p, q, sprintf('line %d (%s): balance %+.3f (%s), %s at %s %.2f um', ...
+                    numel(rec.cnt), passName(passNo), q.balance, balanceWords(q.balance), bw(), axName, q.xc));
                 plotPoints();
             end
             if ~isempty(stopNote)
@@ -697,10 +713,27 @@ if ~isempty(runDir), fprintf('Saved to %s\n', runDir); end
     end
 
     function s = balanceWords(b)
-        if ~isfinite(b), s = 'no shadow';
+        if ~isfinite(b), s = ['no ' bw()];
         elseif abs(b) < 0.02, s = 'both halves alike';
         elseif b > 0, s = sprintf('%s half brighter', sides{1});
         else, s = sprintf('%s half brighter', sides{2}); end
+    end
+
+    function s = bw()
+        % what the bead looks like, in words
+        switch beadKind
+            case 'bright', s = 'bright spot';
+            case 'shadow', s = 'shadow';
+            otherwise,     s = 'bead';
+        end
+    end
+
+    function s = noBeadWords()
+        switch beadKind
+            case 'bright', s = 'no bright bead';
+            case 'shadow', s = 'no bead shadow';
+            otherwise,     s = 'no bead shadow or bright spot';
+        end
     end
 
     function [S, msg] = rawScan(kind, c, zz)
@@ -884,9 +917,14 @@ if ~isempty(runDir), fprintf('Saved to %s\n', runDir); end
 end
 
 % =====================================================================
-function X = findCircle(img, xv, yv, hint)
+function X = findCircle(img, xv, yv, hint, kind)
 % the middle of the bead's shadow in an xy scan and its circle (the radius
-% where the shadow is half as deep as in the middle)
+% where the shadow is half as deep as in the middle). kind (17 Dec 2026):
+% 'shadow' (a dark shadow on a bright surface, the sample of 2 Dec),
+% 'bright' (a bright spot on a dark background: the middle of the light and
+% the radius where it is half as bright), or 'auto' (default: the stronger
+% of the two near hint). X.kind says which one was used.
+if nargin < 5 || isempty(kind), kind = 'auto'; end
 img = double(img); xv = double(xv(:)'); yv = double(yv(:)');
 [Xg, Yg] = meshgrid(xv, yv);
 b = 2;
@@ -894,18 +932,28 @@ border = [reshape(img(1:b, :), [], 1); reshape(img(end-b+1:end, :), [], 1); ...
     reshape(img(:, 1:b), [], 1); reshape(img(:, end-b+1:end), [], 1)];
 bg = median(border);
 noise = max(1.4826 * median(abs(border - bg)), eps);
-D = bg - img;                                   % shadow depth
-Ds = conv2(D, ones(3) / 9, 'same');
 inner = false(size(img)); inner(b + 1:end - b, b + 1:end - b) = true;
 w = inner & hypot(Xg - hint(1), Yg - hint(2)) <= 1.5;
 if ~any(w(:)), w = inner; end
+Dm = median3(img) - bg;          % (a 3 x 3 median: one hot pixel is not a bead)
+if strcmpi(kind, 'auto')
+    if max(Dm(w)) > max(-Dm(w)), kind = 'bright'; else, kind = 'shadow'; end
+end
+if strcmpi(kind, 'bright')
+    D = img - bg;                                % spot height
+    Ds = Dm;
+else
+    D = bg - img;                                % shadow depth
+    Ds = conv2(D, ones(3) / 9, 'same');
+end
 t = Ds; t(~w) = -inf;
 [dmax, k] = max(t(:));
 X = struct('c', [NaN NaN], 'r', NaN, 'depth', dmax, 'bg', bg, 'noise', noise, 'lost', true, ...
-    'img', img, 'xv', xv, 'yv', yv);
+    'img', img, 'xv', xv, 'yv', yv, 'kind', lower(kind));
 if ~(dmax >= 8 * noise), return; end
 c = [Xg(k) Yg(k)];
 Dp = D; Dp(Dp < 2 * noise) = 0;
+if strcmpi(kind, 'bright'), Dp(Dp < 0.7 * dmax) = 0; end   % the spot's core: a one-sided tail does not pull the middle
 for it = 1:3
     s = hypot(Xg - c(1), Yg - c(2)) <= 0.9;
     if sum(Dp(s)) <= 0, break; end
@@ -930,6 +978,19 @@ elseif ~isempty(i)
 end
 X.c = c; X.r = rHalf; X.depth = D0; X.lost = false;
 if ~isfinite(X.r), X.r = 0.6; end
+end
+
+function M = median3(img)
+% 3 x 3 median of an image (edges repeated), without the Image Processing Toolbox
+P = img([1 1:end end], [1 1:end end]);
+[nr, nc] = size(img);
+St = zeros(nr, nc, 9); k = 0;
+for di = 0:2
+    for dj = 0:2
+        k = k + 1; St(:, :, k) = P(1 + di:nr + di, 1 + dj:nc + dj);
+    end
+end
+M = median(St, 3);
 end
 
 function [ok, nDone, nTotal] = scanComplete(img)
@@ -1010,7 +1071,7 @@ o = struct('zPlanes', [], 'axes', 'yx', 'axis', '', 'doneFrac', 0.05, 'maxCycles
     'autoSave', [], 'step', 20, 'minStep', 5, 'maxStep', 80, 'maxTravel', 600, 'edge', 0.1, 'tolB', 0.004, ...
     'maxGuide', 8, 'maxLines', 40, 'dimFrac', 0.3, 'followAt', 0.3, 'maxJump', 0.4, 'maxShift', 1.2, 'scanRetries', 2, ...
     'xyAfter', false, 'ask', true, 'answerFcn', [], 'settle_s', 0.2, 'live', true, 'liveView', [], 'outDir', 'C:\lab\piezoMirrorCalibration', ...
-    'json', PiezoMirrorGui.DEFAULT_JSON, 'stageName', '', 'scanFcn', []);
+    'json', PiezoMirrorGui.DEFAULT_JSON, 'stageName', '', 'beadKind', 'auto', 'scanFcn', []);
 fn = fieldnames(opts);
 for k = 1:numel(fn)
     if ~isfield(o, fn{k}), error('alignStedLine:opts', 'Unknown option "%s".', fn{k}); end
@@ -1024,5 +1085,8 @@ if isempty(o.axes) || ~all(ismember(o.axes, 'xy')) || numel(unique(o.axes)) ~= n
 end
 if ~iscell(o.planeMirrors) || numel(o.planeMirrors) ~= 2
     error('alignStedLine:opts', 'planeMirrors = {mirror for plane A, mirror for plane B}.');
+end
+if ~any(strcmpi(o.beadKind, {'auto', 'shadow', 'bright'}))
+    error('alignStedLine:opts', 'beadKind: ''auto'' (default), ''shadow'' or ''bright''.');
 end
 end

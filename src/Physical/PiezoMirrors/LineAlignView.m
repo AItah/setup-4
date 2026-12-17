@@ -57,7 +57,7 @@ classdef LineAlignView < handle
             obj.hMirr = plot(obj.axP, NaN, NaN, '--', 'Color', [0.85 0.33 0.1], 'LineWidth', 1.2);
             obj.hXc = xline(obj.axP, 0, ':', 'Color', [0.4 0.4 0.4], 'Visible', 'off');
             xlabel(obj.axP, sprintf('%s along the line [\\mum]', axName)); ylabel(obj.axP, 'kcps');
-            legend(obj.axP, [obj.hProf obj.hMirr], {'line scan', 'the same line mirrored at the shadow''s centre'}, ...
+            legend(obj.axP, [obj.hProf obj.hMirr], {'line scan', 'the same line mirrored at the bead''s centre'}, ...
                 'Location', 'southoutside', 'Orientation', 'horizontal', 'AutoUpdate', 'off');
             title(obj.axP, 'line scan', 'FontWeight', 'normal', 'Interpreter', 'none');
 
@@ -81,7 +81,7 @@ classdef LineAlignView < handle
             obj.hDs = plot(obj.axD, NaN, NaN, 'd', 'MarkerSize', 9, 'MarkerFaceColor', cS, 'MarkerEdgeColor', 'k');
             obj.hDim = yline(obj.axD, 0, '--', 'too dim', 'Color', [0.6 0.1 0.1], 'Visible', 'off', ...
                 'LabelHorizontalAlignment', 'left');
-            ylabel(obj.axD, 'shadow depth [kcps]');
+            ylabel(obj.axD, 'shadow depth or spot height [kcps]');
             xlabel(obj.axD, 'mirror steps from the plane''s start');
             title(obj.axD, 'brightness (only a guard)', 'FontWeight', 'normal');
 
