@@ -149,18 +149,18 @@ c10 = ctrl.getPosition(1:4);
 check(all(ismember(kinds, {'xy', 'xz'})) && c10(2) == c0(2) && c10(1) ~= c0(1) && res10.ok, ...
     sprintf('axes x: scans %s only, only sted1 x moved: %s', strjoin(unique(kinds), '/'), res10.stopReason));
 
-% ---------------- 11. two scans with a stage jump: scanned again, run goes on ----------------
+% ---------------- 11. two scans with a stage jump: fixed in place (no rescan), run goes on ----------------
 resetBead([0.30 -0.25]); nScan = 0; slipCalls = [2 5];
 o11 = common; o11.axes = 'x'; o11.maxRounds = 1; o11.outDir = fullfile(tmp, 's11'); mkdir(o11.outDir);
 res11 = alignStedTilt(o11);
 slipCalls = [];
 d11 = dir(fullfile(o11.outDir, 'stedTilt_*'));
 T11 = readtable(fullfile(d11(1).folder, d11(1).name, 'scans.csv'), 'Delimiter', ',');
-n11 = nnz(strcmp(T11.status, 'not used') & contains(string(T11.note), 'picture jumped'));
-check(n11 == 2 && nnz(strcmp(T11.status, 'not used')) == 2 && res11.ok, sprintf(['2 scans with a stage jump (-0.22 um) ' ...
-    'scanned again: %d "not used" for a jump; %s'], n11, res11.stopReason));
+n11 = nnz(strcmp(T11.status, 'used') & contains(string(T11.note), 'IMAGE FIXED'));
+check(n11 == 2 && ~any(strcmp(T11.status, 'not used')) && res11.ok, sprintf(['2 scans with a stage jump (-0.22 um) ' ...
+    'fixed and used, no rescan: %d "IMAGE FIXED"; %s'], n11, res11.stopReason));
 
-% ---------------- 12. every scan jumps: the last try is used with the jump taken out ----------------
+% ---------------- 12. every scan jumps: each one fixed; the measured lean is the true one ----------------
 resetBead([0.30 -0.25]); nScan = 0; slipAll = true;
 o12 = common; o12.axes = 'x'; o12.maxRounds = 1; o12.answerFcn = @(P) 'stay'; o12.maxScansPass = 2;
 o12.outDir = fullfile(tmp, 's12'); mkdir(o12.outDir);
@@ -171,8 +171,8 @@ T12 = readtable(fullfile(d12(1).folder, d12(1).name, 'scans.csv'), 'Delimiter', 
 u12 = strcmp(T12.status, 'used') & strcmp(T12.kind, 'xz');
 st12 = find(u12 & strcmp(T12.pass, 'start'), 1);
 l12 = NaN; if ~isempty(st12), l12 = T12.lean(st12); end
-check(~isempty(st12) && contains(string(T12.note(st12)), 'taken out') && abs(l12 - 0.30) <= 0.06, ...
-    sprintf('every scan jumps: the start scan used with the jump taken out, lean %+.3f (true +0.30)', l12));
+check(~isempty(st12) && contains(string(T12.note(st12)), 'IMAGE FIXED') && abs(l12 - 0.30) <= 0.06, ...
+    sprintf('every scan jumps: the start scan fixed and used, lean %+.3f (true +0.30)', l12));
 
 fprintf('\n%d passed, %d failed\n', nPass, nFail);
 ok = nFail == 0;

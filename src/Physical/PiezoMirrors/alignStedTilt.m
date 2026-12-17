@@ -18,8 +18,8 @@ function res = alignStedTilt(opts)
 %                   (signed, 0 = straight); used to steer.
 %      EVERY xz / yz scan centres the next one on the bead (x or y, and z):
 %      the mirror moves the bead too. A scan whose picture jumps sideways
-%      from one line on (the stage, not the bead: rowJump) is taken again;
-%      on the last try the jump is taken out of the picture.
+%      from one line on (the stage, not the bead: rowJump) is fixed at once
+%      (lines after the jump moved back; IMAGE FIXED is printed) and measured.
 %   3. symmetry already >= doneSym: nothing to do on this axis this round.
 %   4. pass 1: the mirror steps + (one scan per step) until the symmetry is
 %      edgeDrop below the best seen so far (the edge), the bead is dimmer
@@ -472,13 +472,12 @@ end
                 if J.found
                     jw = sprintf('the picture jumped %+.2f um in %s between z %.2f and %.2f (the stage, not the bead)', ...
                         J.shift, axLetter(hIdx), J.b(1), J.b(2));
-                    if t <= o.scanRetries
-                        logScan(kindNow, passNo, 'not used', S, [], [jw ' - scanned again']);
-                        fprintf('      %s: scanning again\n', jw);
-                        continue
-                    end
+                    % no rescan: the lines after the jump are moved back, and
+                    % symmetry, lean and centre are measured on the fixed picture
                     S.img = J.img;
-                    jumpNote = [jw ' - taken out of the picture (last try)'];
+                    jumpNote = [jw ' - IMAGE FIXED: lines after it moved back, analysis on the fixed image'];
+                    fprintf('\n      <strong>*** IMAGE FIXED: %s scan jumped %+.2f um in %s from z %.2f on - lines moved back; symmetry and lean measured on the fixed image ***</strong>\n\n', ...
+                        kindNow, J.shift, axLetter(hIdx), J.b(2));
                 end
             end
             q = tiltSymmetry(S.img, S.a, S.b, struct('hint', [c(hIdx) c(3)]));
