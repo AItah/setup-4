@@ -35,6 +35,8 @@ function openNewScanWindow()
 %   * Property codes and bits are from SmarActControlConstants.h
 %     (identical in C:\SmarAct\MCS2\SDK and SDK2).
 %   Only one window is open at a time; "new" again brings it to the front.
+%   After each live read the position is kept on the figure (appdata
+%   'lastPos', um, and 'lastPosTime') for the strip scan window.
 
     WINDOW_TAG = 'NV_LAB_newScanWindow';
     TICK_PERIOD = 0.25;     % s; live read every tick while moving (4 Hz),
@@ -307,6 +309,8 @@ function openNewScanWindow()
         if isempty(id)
             setConn(C_RED, msg);
             anyMoving = false; motionActive = false;
+            lastPos(:) = NaN;
+            publishPos();
             updateGoEnable();
             return
         end
@@ -377,6 +381,7 @@ function openNewScanWindow()
             setConn(C_ON, 'connected');
         end
         lblUpdated.Text = ['updated ' char(datetime('now', 'Format', 'HH:mm:ss'))];
+        publishPos();
 
         % motion bookkeeping
         anyMoving = movingNow;
@@ -406,6 +411,13 @@ function openNewScanWindow()
         else
             root.RowHeight{2} = 0;
         end
+    end
+
+    function publishPos()
+        % The last read position for the strip scan window's "Get current
+        % centre" (it reads this instead of calling the controller).
+        setappdata(fig, 'lastPos', lastPos);
+        setappdata(fig, 'lastPosTime', datetime('now'));
     end
 
     function setConn(color, txt)

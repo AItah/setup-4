@@ -38,7 +38,7 @@ classdef ViewMainImage < ViewVBox
             bottomRow = ViewHBox(obj, controller);
             newColumn = uix.VBox('Parent', bottomRow.component);
             uix.Empty('Parent', newColumn);
-            uicontrol(obj.PROP_BUTTON{:}, 'Parent', newColumn, 'String', 'new', 'Callback', @(~,~) openNewScanWindow());
+            uicontrol(obj.PROP_BUTTON{:}, 'Parent', newColumn, 'String', 'new', 'Callback', @(~,~) openNewWindows());
             newColumn.Heights = [-1, 30];
             errorView = ViewError(bottomRow, controller);
             bottomRow.setWidths([60, -1]);

@@ -29,7 +29,15 @@
       "PowerShell(matlab -batch \"r = checkcode\\('c:\\\\lab\\\\NV_LAB\\\\src\\\\Gui\\\\Main\\\\openNewScanWindow.m'\\); fprintf\\('%d messages\\\\n', numel\\(r\\)\\); for k=1:numel\\(r\\), fprintf\\('  %d: %s\\\\n', r\\(k\\).line, r\\(k\\).message\\); end; run\\('C:\\\\Users\\\\owner\\\\AppData\\\\Local\\\\Temp\\\\claude\\\\s\\\\610302808838\\\\scratchpad\\\\test_newwin2.m'\\)\")",
       "PowerShell(git -C c:\\\\lab\\\\NV_LAB status --short)",
       "PowerShell(git -C c:\\\\lab\\\\NV_LAB diff --stat)",
-      "PowerShell(git -C c:\\\\lab\\\\NV_LAB diff .claude/settings.json)"
+      "PowerShell(git -C c:\\\\lab\\\\NV_LAB diff .claude/settings.json)",
+      "Read(//c/SmarAct/MCS2/SDK/C/include/**)",
+      "Read(//g/My Drive/NV Lab/Control code/Lab json/Setup 4/**)",
+      "PowerShell(git -C c:\\\\lab\\\\NV_LAB log --oneline -1)",
+      "PowerShell(git -C c:\\\\lab\\\\NV_LAB branch --show-current)",
+      "PowerShell(matlab -batch \"run\\('C:\\\\Users\\\\owner\\\\AppData\\\\Local\\\\Temp\\\\claude\\\\s\\\\610302808838\\\\scratchpad\\\\test_strip.m'\\)\")",
+      "PowerShell(matlab -batch \"run\\('C:\\\\Users\\\\owner\\\\AppData\\\\Local\\\\Temp\\\\claude\\\\s\\\\610302808838\\\\scratchpad\\\\test_strip.m'\\)\" 2>$null)",
+      "PowerShell(matlab -batch \"run\\('C:\\\\Users\\\\owner\\\\AppData\\\\Local\\\\Temp\\\\claude\\\\s\\\\610302808838\\\\scratchpad\\\\test_layout.m'\\)\" 2>$null)",
+      "PowerShell($p='c:\\\\lab\\\\NV_LAB\\\\src\\\\Gui\\\\Main\\\\openStripScanWindow.m'; $t=[IO.File]::ReadAllText\\($p\\); $n=\\([regex]::Matches\\($t,\"'Scan area: \"\\)\\).Count; $t=$t.Replace\\(\"'Scan area: no axis selected'\",\"'No axis selected'\"\\).Replace\\(\"'Scan area: \",\"'\"\\); [IO.File]::WriteAllText\\($p,$t,\\(New-Object Text.UTF8Encoding $false\\)\\); \"replaced $n\"; Select-String -Path $p -Pattern \"Scan area\" | ForEach-Object { $_.LineNumber.ToString\\(\\) + ': ' + $_.Line.Trim\\(\\) })"
     ]
   }
 }
