@@ -10,6 +10,8 @@ classdef NewStripScanAcquisition < handle
         Active = false
         Stopped = false
         PositionTime = []
+        BatchActive = false
+        LastTiming = []
     end
     methods
         function obj = NewStripScanAcquisition(io)
@@ -19,7 +21,7 @@ classdef NewStripScanAcquisition < handle
         function callbacks = interface(obj)
             callbacks = struct('Begin', @(p) obj.begin(p), ...
                 'Measure', @(ms,xyz,c) obj.measure(ms,xyz,c), ...
-                'Stop', @() obj.stop(), 'End', @() obj.release());
+                'Stop', @() obj.stop(), 'End', @() obj.release(), 'Timing', @() obj.LastTiming);
         end
         function begin(obj, plan)
             NewStripScanAcquisition.timing(plan);
@@ -38,17 +40,25 @@ classdef NewStripScanAcquisition < handle
             [remaining, window, gap] = NewStripScanAcquisition.timing(plan);
             counts = zeros(1, plan.ChannelCount);
             totalNs = 0; repetitions = 0;
+            obj.PositionTime = tic;
+            timing = struct('PrepareMs',0,'ArmFenceMs',0,'RunMs',0,'DrainMs',0,'ReadMs',0,'Batches',0);
             while remaining > 0
                 obj.check(context);
-                context.CheckPosition(); % Fresh controller flags/crosshair between batches.
                 n = min(obj.MaxWindows, ceil(remaining/window));
                 widths = repmat(window, n, 1);
                 widths(end) = min(window, remaining-(n-1)*window);
-                obj.IO.Arm(widths, gap, plan, context);
+                obj.BatchActive = true;
                 batchCleanup = onCleanup(@() obj.cleanBatch());
+                phase = tic;
+                obj.IO.Arm(widths, gap, plan, context);
+                timing.PrepareMs = timing.PrepareMs + toc(phase)*1000;
                 deadline = tic;
                 obj.waitFence(context, deadline); % TT started and settings physically active.
+                timing.ArmFenceMs = timing.ArmFenceMs + toc(deadline)*1000;
                 obj.check(context);
+                context.CheckPosition(); % Final hardware readiness check after all preparation.
+                obj.PositionTime = tic;
+                phase = tic;
                 obj.IO.Start(); % Software trigger only AFTER the TT arm fence.
                 deadline = tic;
                 timeout = obj.TimeoutSeconds + (sum(widths)+n*gap)/1e9;
@@ -56,10 +66,14 @@ classdef NewStripScanAcquisition < handle
                     obj.check(context);
                     obj.waitTick(deadline, timeout);
                 end
-                obj.IO.Off(); % AOM/marker OFF throughout USB drain and transfer.
+                % Finished finite trains already end in the programmed ALL-OFF
+                % output state. Do not cancel the reusable program via constant().
+                timing.RunMs = timing.RunMs + toc(phase)*1000;
                 deadline = tic;
                 obj.waitFence(context, deadline); % Includes the final falling marker.
+                timing.DrainMs = timing.DrainMs + toc(deadline)*1000;
                 obj.check(context);
+                phase = tic;
                 assert(obj.IO.Ready(), 'NewStripScan:Incomplete', ...
                     'Time Tagger did not receive every counting window. Point discarded.');
                 data = obj.IO.Read();
@@ -80,9 +94,18 @@ classdef NewStripScanAcquisition < handle
                 totalNs = totalNs + sum(widths);
                 repetitions = repetitions + n;
                 remaining = remaining-sum(widths);
-                obj.IO.CloseBatch();
-                clear batchCleanup % Delete only this batch's measurement objects.
+                if isfield(obj.IO,'CompleteBatch')
+                    obj.IO.CompleteBatch(); % Keep buffers allocated for the next point.
+                else
+                    obj.IO.CloseBatch();
+                end
+                timing.ReadMs = timing.ReadMs + toc(phase)*1000;
+                timing.Batches = timing.Batches+1;
+                obj.BatchActive = false;
+                clear batchCleanup
             end
+            obj.LastTiming = timing;
+            if isfield(obj.IO,'Statistics'); obj.LastTiming.Hardware = obj.IO.Statistics(); end
             result = struct('Counts', counts, 'IntegrationMs', totalNs/1e6, ...
                 'Windows', repetitions, 'Kcps', counts/(totalNs/1e6));
         end
@@ -100,6 +123,8 @@ classdef NewStripScanAcquisition < handle
     methods (Access = private)
         function cleanBatch(obj)
             % An exception must turn light OFF before destroying the counters.
+            if ~obj.BatchActive; return; end
+            obj.BatchActive = false;
             cleanup = onCleanup(@() obj.IO.CloseBatch());
             obj.IO.Off();
         end

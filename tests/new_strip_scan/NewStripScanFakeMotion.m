@@ -18,13 +18,16 @@ classdef NewStripScanFakeMotion < handle
         FailMoveAt = Inf
         FailReadAt = Inf
         Reads = 0
+        FullReads = 0
+        StateReads = 0
         OnMove = []
     end
     methods
-        function api = interface(obj)
+        function api = interface(obj, lightState)
             api = struct('Begin', @(p) obj.begin(p), 'End', @() obj.finish(), ...
                 'Move', @(p) obj.move(p), 'Read', @() obj.read(), ...
                 'Check', @() obj.check(), 'Stop', @() obj.stop());
+            if nargin > 1 && lightState; api.State = @() obj.state(); end
         end
         function ok = begin(obj, ~)
             ok = obj.BeginAllowed;
@@ -38,6 +41,14 @@ classdef NewStripScanFakeMotion < handle
             if ~isempty(obj.OnMove); obj.OnMove(); end
         end
         function state = read(obj)
+            obj.FullReads = obj.FullReads+1;
+            state = obj.sample();
+        end
+        function state = state(obj)
+            obj.StateReads = obj.StateReads+1;
+            state = obj.sample();
+        end
+        function state = sample(obj)
             obj.Reads = obj.Reads + 1;
             assert(obj.Reads ~= obj.FailReadAt, 'Fake:Read', 'Injected state read failure.');
             moving = obj.BusyReads > 0;

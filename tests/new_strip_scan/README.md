@@ -2,16 +2,19 @@
 
 For transfer to the remote computer, extract
 `Temp/new-strip-scan-first-version.zip` into the project root, preserving its
-`src/` and `tests/` paths. Close the existing Strip scan window before updating
-and reopen it with **new** afterwards. The archive contains no SmarAct window,
-main GUI, existing stage-driver, or legacy scanner files.
+`src/` and `tests/` paths. Save needed results, close the two **new** windows
+before updating, and reopen them with **new** afterwards. Restart MATLAB if
+loaded classes/callbacks still use the previous version. The archive includes
+the updated **new SmarAct MCS2** monitor, but no original main GUI, stage-driver,
+ESR, or legacy scanner files.
 
-Only `src/Gui/Main/openStripScanWindow.m` and new helper/test files change.
-`openNewScanWindow.m` (the ready SmarAct MCS2 window), the main GUI,
-`ClassMCS2`, `StageScanner`, and the existing image-result classes are unchanged.
+Changes are confined to the **new** window files/helpers and their tests.
+`openNewScanWindow.m` now permits read-only live monitoring during new scans;
+its manual motion and HALT callbacks remain the same. The original main GUI,
+`ClassMCS2`, `StageScanner`, ESR and existing image-result classes are unchanged.
 
 The Scan button performs **real point-by-point stage motion** using
-`ClassMCS2.move`, including its limit/reference checks and movement-completion
+`ClassMCS2.Move`, including its limit/reference checks and movement-completion
 wait. Fresh controller state precedes each acquisition: Moving must be false
 and the controller's **In position** flag must be true for X, Y and Z.
 **Random** retains the original simulator and never touches photon hardware.
@@ -62,20 +65,24 @@ detector, and reports arbitrary units. It sends no photon hardware commands.
 For Naive, the DAQ SPCM enable is asserted once at scan startup and removed
 at completion, Stop or failure. At each In-position/settled point:
 
-1. Create scan-owned synchronized `CountBetweenMarkers` tasks for the selected
+1. Prepare scan-owned synchronized `CountBetweenMarkers` tasks for the selected
    detector(s), using the existing configured PG marker rising/falling edges.
+   Reuse matching buffers and synchronously stop/clear/start them for each batch.
 2. Upload a finite AOM + marker train through the existing public
    `PulseGenerator.setSequence/sendToHardware` methods. Configured channel
    on/off delays are compensated when its existing `fixDelays` setting is on,
    with finite OFF guards; there is no wrapped
    pulse at the end. No MW, lifetime, reference-window or G2 task is created.
 3. Start the TT tasks, then wait for an SDK synchronization fence. Temporarily
-   use Software/Single Pulse Streamer triggering, so the ESR configuration's
-   external HardwareRising trigger is not needed for these pixels.
+   use Software/Normal Pulse Streamer triggering. Normal automatically rearms
+   a completed finite train, but every batch still requires an explicit
+   `startNow`; it never starts another pixel automatically. The original
+   external trigger configuration is restored on exit.
 4. Start the Pulse Streamer. Poll cooperatively while it runs. AOM and counting
    gate are OFF between windows. Physical detector enable stays ON for the scan;
    a counting marker does not automatically switch the physical SPCM off.
-5. After the train ends, force outputs OFF and wait for a final TT fence. Only
+5. Confirm the train finished in its programmed ALL-OFF final state, and wait
+   for a final TT fence. Only
    then require every task to be ready and read its complete count/width vector.
    A completed Pulse Streamer alone is never treated as completed acquisition.
 6. Reject overflows, missing windows, invalid counts and incorrect gate widths.
@@ -100,6 +107,62 @@ batch, not saved indefinitely. Results retain per-point detector counts,
 kcps, integration duration and window count. Zero-photon windows are valid.
 Window validation allows the TT20's 6 ns edge resolution and clock tolerance.
 The time estimate excludes SDK/transfer overhead and needs lab verification.
+
+## Per-point overhead and timing
+
+The timer now runs at 5 ms and drains immediately ready phases within one
+callback, yielding after a point or while waiting. It no longer adds a 30 ms
+timer interval between every phase. Manual `run.advance()` remains a single
+diagnostic phase; `run.advance(true)` exercises the fast path used by the timer.
+Settling still lasts at least the configured duration and ends with a fresh
+position/state snapshot; In-position loss still waits/restarts settling.
+
+The stage adapter checks all axis state/fault/reference flags, but reads only
+state when a fresh position is unnecessary. Each move checks the initial state
+once, skips unchanged axes, and checks each commanded axis's completion. The
+just-read arrival state may be consumed once within the same callback (at most
+5 ms old); it is never used to skip the later settling/acquisition checks.
+Full position reads remain fresh before measurement and at least every 250 ms
+while polled. The existing 5 ms inter-command gap is retained.
+
+Movement calls the existing validated `Move` directly. Its lowercase `move`
+wrapper also sends a legacy GUI refresh event; avoiding that per pixel prevents
+unnecessary old-GUI position queries/draws. No driver source was changed.
+
+Identical pulse trains are uploaded once and software-retriggered at subsequent
+points. Counter tasks of the same size are cleared/restarted rather than
+deleted/recreated. Different batch shapes/partial final windows get the correct
+program and capacity. Normal batches end via the pulse program's ALL-OFF final
+state; redundant `constant(OFF)` calls are removed because they discard the
+reusable program. Stop/error/exit still explicitly force outputs OFF and delete
+owned tasks. Limits, HALT, readiness, synchronization, width and overflow checks
+remain in effect.
+
+Result rendering is capped at 10 Hz while scanning; completion/Stop/error always
+flush the final data. Hover/pins read the newest run data between renders.
+The static scan preview is redrawn only when its inputs change.
+
+Saved `scan.Timing` and `run.Timing` report measured timing in milliseconds.
+`Points` is the completed-point count; `PeriodMs/Points` is the mean measured
+point interval (excluding scan startup/return/cleanup). `Last` has Move,
+Ready/settle, Acquisition, Publish and Total timings. `Last.Acquisition` further
+splits Prepare, ArmFence, Run, Drain and Read time, with hardware upload/reuse
+and counter-group counts. Sums/last-point data avoid allocating another large
+per-pixel timing array. Inspect them without issuing hardware commands:
+
+```matlab
+setup = findall(groot, 'Tag', 'NV_LAB_stripScanWindow');
+run = getappdata(setup(1), 'ScanRun');
+disp(run.Timing)
+disp(run.Timing.Last)
+% For Naive acquisition:
+disp(run.Timing.Last.Acquisition)
+```
+
+These changes remove known overhead; actual point duration still depends on
+the stage/controller, network RPC and TT synchronization/USB latency. A 10 ms
+integration is not a promise of a 10–15 ms complete point. Measure on the lab
+computer before claiming a hardware speedup.
 
 The live counter must be paused and its current blocking read must have
 finished before starting Naive. This prevents it clearing the global overflow
@@ -133,8 +196,12 @@ injectable for tests. Its photon-counting duration is defined by hardware gates.
 ## Stop, ownership, and data
 
 The adapter reserves the existing `StageScanner.mCurrentlyScanning` interlock
-for the run. This makes the unchanged SmarAct window pause its reads and reject
-GO/steps. Main-window controls that can conflict are temporarily disabled and
+for the run. The **new SmarAct MCS2** window distinguishes the new scan lease:
+live measured XYZ, targets, state lamps and warnings continue at up to 4 Hz,
+even between quick moves, while GO/steps stay blocked and HALT stays available.
+Original StageScanner scans retain their paused/read-isolation behavior.
+Settings/triggers are refreshed after the scan instead of on every live tick.
+Main-window controls that can conflict are temporarily disabled and
 their states restored on completion, Stop, close, or failure. Existing HALT
 buttons remain available. Event listeners observe the SmarAct HALT buttons
 without changing their callbacks. Stop also latches the existing driver halt.
@@ -155,7 +222,7 @@ HALT is recovered through the driver's existing confirmation dialog. Return to
 centre happens only on normal completion, never after Stop/failure. Physical XYZ
 scans currently require tilt correction to be disabled, to avoid silently
 changing the scan plane. Readiness uses the same **In position** channel-state
-bit (`0x80000`) already displayed by the unchanged SmarAct window. There is no
+bit (`0x80000`) already displayed by the SmarAct window. There is no
 application-imposed 1 nm encoder tolerance for movement or settling. Encoder
 noise is not interpreted as a new move. If Moving becomes true or In position
 becomes false during settling or before acquisition, the runner waits for
@@ -184,6 +251,7 @@ labelled kcps and Random plots explicitly SIMULATED.
 `Save data` writes a MAT file containing `scan.Plan`, `scan.Intensity`, `scan.Counts`,
 `scan.IntegrationMs`, `scan.Windows`, `scan.ChannelNames`, measured-point
 count, status and error/stop message. Random count metadata stay NaN.
+Timing summaries are included as `scan.Timing`.
 The same snapshot is available in
 `getappdata(resultFigure, 'ScanData')`.
 
@@ -229,6 +297,12 @@ string arrays, multiline labels and HALT preservation without hardware access.
 Copied-stage-flag regressions cover initial empty values, supported scalar
 types, rejection of malformed flags, a full fake scan with empty `forceStop`,
 HALT during scanning, and recovery through the fake movement path.
+Monitor-policy tests cover idle/moving/original-scan/new-scan states and the
+manual motion interlock. Performance tests run the actual photon adapter with
+injected in-memory hardware APIs: one upload/counter set across repeated
+points, partial batch programs, failed software triggers, cached-trigger Stop,
+final cleanup/settings restoration, fast phases and real settling duration.
+No SDK or physical hardware is constructed by these tests.
 
 The tests can run on the older local MATLAB using the classic result GUI.
 The existing `uifigure/uigridlayout` Strip scan setup needs the MATLAB version
@@ -241,7 +315,8 @@ commands. The actual adapter, wiring and integration need verification remotely.
 
 Local MATLAB R2017b validation on 19 December 2026 passed 54 scan scenarios,
 8 controller-readiness regressions, 29 photon-acquisition scenarios,
-20 startup GUI-label regressions, 61 copied-stage-flag regressions, classic
+20 startup GUI-label regressions, 61 copied-stage-flag regressions,
+34 scan-monitor cases, actual-adapter cache/Stop/partial-window checks, classic
 1D/2D/3D result checks (including detector/Sum views and saved metadata), and
 Code Analyzer for all new-button scan production files. No hardware was used.
 
@@ -253,8 +328,9 @@ existing ESR SDK, rather than requiring a new SDK's multi-channel GatedCounter.
 
 ## Verification on the remote lab computer
 
-After loading the project normally, open **new**. First check the layout and
-that the ready SmarAct window is unchanged. In a safe stage region, choose a
+After loading the project normally, open **new**. Check that the SmarAct live
+position/target/state view updates during a Strip scan, GO/steps remain blocked,
+HALT works, and settings refresh once after completion. In a safe stage region, choose a
 short 1D scan with a few widely spaced points and leave confirmation enabled.
 Only press Scan when ready for real movement. Verify actual axis direction,
 arrival at every position, response to Stop and both SmarAct HALT buttons, and
@@ -279,3 +355,16 @@ turn OFF on completion, Stop, setup/result close, timeout and disconnection.
 Check that existing ESR/counter operation works afterwards and the original
 Pulse Streamer trigger configuration is restored. Confirm saturation/overflow
 handling with an appropriate lab test; the software never accepts a bad point.
+
+For speed validation, use the same 10 ms integration / 5 ms settle / 1000 us
+window / 5 us OFF gap and compare `run.Timing.Last` and
+`run.Timing.Last.Acquisition` after several points. For uniform single-batch
+points, acquisition statistics should show one upload and one counter group,
+with reuse increasing each point. Check successive points contain fresh data
+and not accumulated copies of the previous point. Verify Stop on a cached
+trigger and in a long bounded-batch integration before a longer real scan.
+
+The reusable Software/Normal trigger behavior follows the Pulse Streamer
+[programming interface](https://www.swabianinstruments.com/static/documentation/pulse-streamer/v1.0/sections/interface.html);
+counter reuse follows the Time Tagger
+[synchronized measurement control API](https://www.swabianinstruments.com/static/documentation/TimeTagger/api/measurements/helper_classes.html).

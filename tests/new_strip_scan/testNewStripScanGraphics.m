@@ -115,6 +115,20 @@ function testNewStripScanGraphics()
         view.close();
         assert(strcmp(run.Status,'Stopped') && fake.EndCount == 1);
     end
+    % Render throttling must not make hover/pins read stale scan data. Final
+    % synchronization always retains the complete data/timing snapshot.
+    view = NewStripScanResult(views{1}.Plan,@setRegion,'off');
+    fake = NewStripScanFakeMotion();
+    run = NewStripScanRunner(view.Plan,fake.interface(),@(~,~,~) 17);
+    run.start(false); view.attach(run); run.advance(true);
+    view.sync(run,true);
+    xyz = NewStripScanPlan.point(view.Plan,1);
+    [~,~,value] = view.inspectPoint(xyz(view.Plan.Axes(1)));
+    assert(value == 17);
+    run.stop(); view.sync(run,true);
+    saved = getappdata(view.Figure,'ScanData');
+    assert(saved.Measured == 1 && saved.Timing.Points == 1 && saved.Intensity(1) == 17);
+    view.close();
     root = fileparts(fileparts(fileparts(mfilename('fullpath'))));
     output = fullfile(root, '.local', 'new-strip-scan');
     if exist(output, 'dir')

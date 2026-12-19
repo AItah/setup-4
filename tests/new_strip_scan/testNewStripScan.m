@@ -193,9 +193,12 @@ function testNewStripScan()
     testNewStripScanAcquisition();
     testNewStripScanGuiLabels();
     testNewStripScanStageFlags();
+    testNewStripScanMonitor();
+    testNewStripScanPerformance();
     files = [dir(fullfile(root,'src','Gui','Main','NewStripScan*.m')); ...
         dir(fullfile(root,'src','Gui','Main','newStripScan*.m')); ...
-        dir(fullfile(root,'src','Gui','Main','openStripScanWindow.m'))];
+        dir(fullfile(root,'src','Gui','Main','openStripScanWindow.m')); ...
+        dir(fullfile(root,'src','Gui','Main','openNewScanWindow.m'))];
     [~, uniqueFiles] = unique({files.name});
     files = files(uniqueFiles);
     for f = 1:numel(files)
