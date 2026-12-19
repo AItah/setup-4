@@ -34,7 +34,14 @@ classdef ViewMainImage < ViewVBox
 
             columnsWidths = [column1.width, column2.width, column3width, dummyWidth];
             mainView.component.Widths = [column1.width, -1, column3width, dummyWidth];
-            errorView = ViewError(obj, controller);
+            % Bottom row: "new" button in the lower-left corner, then the error messages
+            bottomRow = ViewHBox(obj, controller);
+            newColumn = uix.VBox('Parent', bottomRow.component);
+            uix.Empty('Parent', newColumn);
+            uicontrol(obj.PROP_BUTTON{:}, 'Parent', newColumn, 'String', 'new', 'Callback', @(~,~) openNewScanWindow());
+            newColumn.Heights = [-1, 30];
+            errorView = ViewError(bottomRow, controller);
+            bottomRow.setWidths([60, -1]);
             column3height = viewSaveLoad.height + viewLaserContainer.height + 10;
             maximumColumnsHeight = max([column1.height, column2.height, column3height]);
             obj.component.Heights = [-1, errorView.height];
