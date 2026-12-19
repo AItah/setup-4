@@ -34,7 +34,7 @@ function motion = newStripScanStageInterface(parent)
         assert(~state.tiltCorrectionEnable, 'NewStripScan:Tilt', ...
             'Disable tilt correction for a scan in physical XYZ coordinates.');
         deviceId = state.id;
-        allowHaltRecovery = logical(state.forceStop);
+        allowHaltRecovery = state.forceStop; % stageProperties returns scalar logical flags.
         checkOtherActivity();
         validateBounds(plan);
         initial = read();
@@ -232,6 +232,7 @@ function motion = newStripScanStageInterface(parent)
         warnings = warning('off', 'MATLAB:structOnObject');
         restore = onCleanup(@() warning(warnings));
         props = struct(stage); % read-only access, as in the existing SmarAct window
+        props = newStripScanStageFlags(props);
     end
 
     function lockMainGui()

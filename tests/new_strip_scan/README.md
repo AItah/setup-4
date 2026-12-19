@@ -143,6 +143,11 @@ Empty numeric or other non-text `String` values on unlabelled main controls
 are treated as ordinary controls and disabled/restored normally. They are
 never passed to `lower`/`strfind`, fixing the R2022b startup failure
 "First argument must be text" before any stage movement.
+The adapter also normalizes its copied `forceStop`, `scanRunning` and tilt
+flags: the legacy driver's empty initial flags mean false, and scalar 0/1
+values become logical scalars. Invalid non-scalar/non-Boolean flags fail before
+movement. This prevents `&&`/`||` errors without changing the driver or clearing
+its HALT state. Existing HALT recovery still uses the driver's confirmation.
 
 Movement is issued one axis at a time through the existing driver so that a
 Stop processed inside its `drawnow` wait cannot start another axis. A previous
@@ -221,6 +226,9 @@ Eight additional readiness regressions cover stationary sensor variation over
 active movement, watchdog timeout, and Stop while waiting for readiness.
 Twenty startup-label regressions cover numeric/empty/non-text values, text,
 string arrays, multiline labels and HALT preservation without hardware access.
+Copied-stage-flag regressions cover initial empty values, supported scalar
+types, rejection of malformed flags, a full fake scan with empty `forceStop`,
+HALT during scanning, and recovery through the fake movement path.
 
 The tests can run on the older local MATLAB using the classic result GUI.
 The existing `uifigure/uigridlayout` Strip scan setup needs the MATLAB version
@@ -233,7 +241,7 @@ commands. The actual adapter, wiring and integration need verification remotely.
 
 Local MATLAB R2017b validation on 19 December 2026 passed 54 scan scenarios,
 8 controller-readiness regressions, 29 photon-acquisition scenarios,
-20 startup GUI-label regressions, classic
+20 startup GUI-label regressions, 61 copied-stage-flag regressions, classic
 1D/2D/3D result checks (including detector/Sum views and saved metadata), and
 Code Analyzer for all new-button scan production files. No hardware was used.
 

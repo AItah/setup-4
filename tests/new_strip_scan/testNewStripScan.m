@@ -192,6 +192,7 @@ function testNewStripScan()
     testNewStripScanGraphics();
     testNewStripScanAcquisition();
     testNewStripScanGuiLabels();
+    testNewStripScanStageFlags();
     files = [dir(fullfile(root,'src','Gui','Main','NewStripScan*.m')); ...
         dir(fullfile(root,'src','Gui','Main','newStripScan*.m')); ...
         dir(fullfile(root,'src','Gui','Main','openStripScanWindow.m'))];
