@@ -11,6 +11,8 @@ classdef NewStripScanRunner < handle
         Message = ''
         Position = [NaN NaN NaN]
         Running = false
+        LastError = []
+        ErrorReport = ''
     end
     properties
         Updated = []
@@ -76,7 +78,7 @@ classdef NewStripScanRunner < handle
                 end
                 started = true;
             catch err
-                obj.fail(err.message);
+                obj.fail(err);
             end
         end
 
@@ -175,7 +177,7 @@ classdef NewStripScanRunner < handle
                 if obj.StopRequested || strcmp(err.identifier, 'NewStripScan:Stopped')
                     obj.stop();
                 else
-                    obj.fail(err.message);
+                    obj.fail(err);
                 end
             end
         end
@@ -204,6 +206,11 @@ classdef NewStripScanRunner < handle
         end
 
         function fail(obj, message)
+            if isa(message, 'MException')
+                obj.LastError = message; % Keep the original stack, before cleanup can fail.
+                obj.ErrorReport = getReport(message, 'extended', 'hyperlinks', 'off');
+                message = message.message;
+            end
             obj.StopRequested = true;
             if obj.AcquisitionStarted
                 try

@@ -513,7 +513,7 @@ function openStripScanWindow()
         catch err
             if isRunning(); scanRun.stop(); end
             if ~isempty(result) && isvalid(result); delete(result); end
-            if isvalid(fig); lblStatus.Text = err.message; end
+            reportScanError(err);
         end
     end
 
@@ -538,7 +538,24 @@ function openStripScanWindow()
         scanUpdated(run, result);
         if isvalid(fig)
             lblStatus.Text = [run.Status ': ' run.Message];
+            if ~isempty(run.LastError); reportScanError(run.LastError); end
             updateAll();
+        end
+    end
+
+    function reportScanError(err)
+        % Record the caught exception itself; lasterror may already refer to
+        % a later timer/graphics cleanup error by the time it is inspected.
+        report = getReport(err, 'extended', 'hyperlinks', 'off');
+        fprintf(2, 'new Strip scan failed:\n%s\n', report);
+        if ~isvalid(fig); return; end
+        setappdata(fig, 'LastScanError', err);
+        setappdata(fig, 'LastScanErrorReport', report);
+        lblStatus.Text = err.message;
+        lblStatus.Tooltip = report;
+        if ~isempty(err.stack)
+            origin = err.stack(1);
+            lblStatus.Text = sprintf('%s [%s:%d]', err.message, origin.name, origin.line);
         end
     end
 

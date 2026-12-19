@@ -138,6 +138,11 @@ GO/steps. Main-window controls that can conflict are temporarily disabled and
 their states restored on completion, Stop, close, or failure. Existing HALT
 buttons remain available. Event listeners observe the SmarAct HALT buttons
 without changing their callbacks. Stop also latches the existing driver halt.
+HALT detection accepts only text labels (including multiline/cell labels).
+Empty numeric or other non-text `String` values on unlabelled main controls
+are treated as ordinary controls and disabled/restored normally. They are
+never passed to `lower`/`strfind`, fixing the R2022b startup failure
+"First argument must be text" before any stage movement.
 
 Movement is issued one axis at a time through the existing driver so that a
 Stop processed inside its `drawnow` wait cannot start another axis. A previous
@@ -177,6 +182,18 @@ count, status and error/stop message. Random count metadata stay NaN.
 The same snapshot is available in
 `getappdata(resultFigure, 'ScanData')`.
 
+Startup and point failures retain their original `MException` in
+`run.LastError` and full stack in `run.ErrorReport` (also saved as
+`scan.ErrorReport`). The setup prints this report to the Command Window and
+shows the first failing function/line in its status and tooltip. This avoids
+relying on `lasterror`, which can have been replaced by a later graphics or
+timer error. The captured report can also be read without starting a scan:
+
+```matlab
+setup = findall(groot, 'Tag', 'NV_LAB_stripScanWindow');
+disp(getappdata(setup(1), 'LastScanErrorReport'))
+```
+
 ## Hardware-free validation
 
 In a fresh MATLAB session, without `main` or `Setup.init`:
@@ -202,6 +219,8 @@ also check separate detector/Sum views and saved count metadata in 1D/2D/3D.
 Eight additional readiness regressions cover stationary sensor variation over
 1 nm, late In position, readiness loss during settling/before acquisition,
 active movement, watchdog timeout, and Stop while waiting for readiness.
+Twenty startup-label regressions cover numeric/empty/non-text values, text,
+string arrays, multiline labels and HALT preservation without hardware access.
 
 The tests can run on the older local MATLAB using the classic result GUI.
 The existing `uifigure/uigridlayout` Strip scan setup needs the MATLAB version
@@ -213,7 +232,8 @@ construct a real device, initialize Setup, connect to an SDK, or send hardware
 commands. The actual adapter, wiring and integration need verification remotely.
 
 Local MATLAB R2017b validation on 19 December 2026 passed 54 scan scenarios,
-8 controller-readiness regressions, 29 photon-acquisition scenarios, classic
+8 controller-readiness regressions, 29 photon-acquisition scenarios,
+20 startup GUI-label regressions, classic
 1D/2D/3D result checks (including detector/Sum views and saved metadata), and
 Code Analyzer for all new-button scan production files. No hardware was used.
 

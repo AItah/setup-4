@@ -1,0 +1,16 @@
+function testNewStripScanGuiLabels()
+% Reproduce the startup interlock's label inputs without stage/SDK access.
+% R2022b rejects numeric input to strfind; unlabelled controls can return [].
+    cases = {[], 0, 1, NaN, [104 97 108 116], false, '', {}, ...
+        'Scan', 'HALT', 'Halt all', {'HALT','ALL'}, {'Scan','Stop'}, ...
+        {[],0,'HALT ALL'}, char('HALT','ALL'), char('HAL','T'), ...
+        string('HALT'), string({'Scan','HALT ALL'}), struct('String','HALT'), ...
+        reshape('HALTHALT',[2 2 2])};
+    expected = logical([0 0 0 0 0 0 0 0 0 1 1 1 0 1 1 0 1 1 0 0]);
+    for k = 1:numel(cases)
+        actual = newStripScanIsHaltLabel(cases{k});
+        assert(islogical(actual) && isscalar(actual) && actual == expected(k), ...
+            'Startup label case %d failed.', k);
+    end
+    fprintf('PASS: %d startup GUI-label regressions; non-text controls lock and HALT labels remain available.\n', numel(cases));
+end

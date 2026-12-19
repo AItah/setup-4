@@ -239,9 +239,9 @@ function motion = newStripScanStageInterface(parent)
         for f = reshape(mains, 1, [])
             ui = findall(f, 'Type', 'uicontrol');
             for h = reshape(ui, 1, [])
-                text = h.String;
-                if iscell(text); text = strjoin(text, ' '); end
-                if ~isempty(strfind(lower(text), 'halt')); continue; end %#ok<STREMP>
+                % Unlabelled controls may return numeric [] for String.
+                % Only real text labels may be searched for a HALT button.
+                if newStripScanIsHaltLabel(h.String); continue; end
                 controls{end+1} = {h, h.Enable}; %#ok<AGROW>
                 h.Enable = 'off';
             end

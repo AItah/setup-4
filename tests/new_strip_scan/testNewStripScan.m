@@ -118,6 +118,8 @@ function testNewStripScan()
     run = NewStripScanRunner(smallPlan(), fake.interface(), @failAcquisition);
     run.start(false); complete(run);
     assert(strcmp(run.Status,'Failed') && run.Measured == 1 && fake.EndCount == 1);
+    assert(isa(run.LastError,'MException') && strcmp(run.LastError.identifier,'Fake:Acquisition'));
+    assert(~isempty(strfind(run.ErrorReport,'failAcquisition')) && ~isempty(run.LastError.stack));
     fake = NewStripScanFakeMotion();
     run = NewStripScanRunner(smallPlan(), fake.interface(), @(~,~,~) NaN);
     run.start(false); complete(run);
@@ -189,6 +191,7 @@ function testNewStripScan()
     testNewStripScanReadiness();
     testNewStripScanGraphics();
     testNewStripScanAcquisition();
+    testNewStripScanGuiLabels();
     files = [dir(fullfile(root,'src','Gui','Main','NewStripScan*.m')); ...
         dir(fullfile(root,'src','Gui','Main','newStripScan*.m')); ...
         dir(fullfile(root,'src','Gui','Main','openStripScanWindow.m'))];
