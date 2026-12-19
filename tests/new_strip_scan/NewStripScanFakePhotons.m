@@ -11,10 +11,13 @@ classdef NewStripScanFakePhotons < handle
         Ends = 0
         FinishDelay = 2
         FenceDelay = 2
+        ReadyDelay = 2
         Polls = 0
         FencePolls = 0
+        ReadyPolls = 0
         OnPoll = []
         OnFencePoll = []
+        OnReadyPoll = []
         Fault = ''
         Overflow = 0
         Phase = 'idle'
@@ -42,7 +45,7 @@ classdef NewStripScanFakePhotons < handle
         function arm(obj, widths, ~, ~, ~)
             obj.Widths = widths;
             obj.Batches = obj.Batches+1;
-            obj.Polls = 0; obj.Phase = 'armed';
+            obj.Polls = 0; obj.ReadyPolls = 0; obj.Phase = 'armed';
             obj.Events{end+1} = 'arm';
         end
         function start(obj)
@@ -61,8 +64,12 @@ classdef NewStripScanFakePhotons < handle
             end
         end
         function tf = ready(obj)
-            tf = ~strcmp(obj.Fault,'incomplete');
-            assert(strcmp(obj.Phase,'drained'), 'Readiness checked before final transfer fence.');
+            assert(ismember(obj.Phase,{'finished','drained'}), 'Data checked before pulse completion.');
+            obj.ReadyPolls = obj.ReadyPolls+1;
+            if ~isempty(obj.OnReadyPoll); obj.OnReadyPoll(); end
+            if strcmp(obj.Fault,'overflowDuringDrain'); obj.Overflow = 1; end
+            tf = obj.ReadyPolls > obj.ReadyDelay && ~strcmp(obj.Fault,'incomplete');
+            if tf; obj.Phase = 'drained'; end
         end
         function data = read(obj)
             obj.Reads = obj.Reads+1;

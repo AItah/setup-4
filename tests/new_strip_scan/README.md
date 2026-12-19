@@ -63,17 +63,23 @@ detector, and reports arbitrary units. It sends no photon hardware commands.
 `Settle (ms)` remains a separate delay after verified motion completion.
 
 For Naive, the DAQ SPCM enable is asserted once at scan startup and removed
-at completion, Stop or failure. At each In-position/settled point:
+at completion, Stop or failure. Each point follows this sequence:
 
 1. Prepare scan-owned synchronized `CountBetweenMarkers` tasks for the selected
    detector(s), using the existing configured PG marker rising/falling edges.
-   Reuse matching buffers and synchronously stop/clear/start them for each batch.
+   Reuse matching buffers and synchronously clear/start them for each batch.
+   Finite counters stop themselves when their vectors fill; extra stop calls
+   are unnecessary on the normal path. Error/exit cleanup still stops them.
 2. Upload a finite AOM + marker train through the existing public
    `PulseGenerator.setSequence/sendToHardware` methods. Configured channel
    on/off delays are compensated when its existing `fixDelays` setting is on,
    with finite OFF guards; there is no wrapped
    pulse at the end. No MW, lifetime, reference-window or G2 task is created.
-3. Start the TT tasks, then wait for an SDK synchronization fence. Temporarily
+3. Start the TT tasks and request an SDK synchronization fence **before moving**
+   to the point. This lets the fence travel through the USB pipeline during
+   movement/settling. After reaching In position and settling, await that fence
+   and check stage readiness again. Preparing counters never triggers pulses.
+   Temporarily
    use Software/Normal Pulse Streamer triggering. Normal automatically rearms
    a completed finite train, but every batch still requires an explicit
    `startNow`; it never starts another pixel automatically. The original
@@ -81,9 +87,11 @@ at completion, Stop or failure. At each In-position/settled point:
 4. Start the Pulse Streamer. Poll cooperatively while it runs. AOM and counting
    gate are OFF between windows. Physical detector enable stays ON for the scan;
    a counting marker does not automatically switch the physical SPCM off.
-5. Confirm the train finished in its programmed ALL-OFF final state, and wait
-   for a final TT fence. Only
-   then require every task to be ready and read its complete count/width vector.
+5. Confirm the train finished in its programmed ALL-OFF final state, then wait
+   until **every** finite counter reports `ready()`. This proves that all final
+   falling markers reached the measurement, without adding another USB fence.
+   Only then read the complete count/width vectors. Missing markers time out;
+   Stop and overflow checks continue throughout the transfer wait.
    A completed Pulse Streamer alone is never treated as completed acquisition.
 6. Reject overflows, missing windows, invalid counts and incorrect gate widths.
    Sum each detector separately and calculate **kcps = counts / ON time in ms**.
@@ -134,7 +142,12 @@ points. Counter tasks of the same size are cleared/restarted rather than
 deleted/recreated. Different batch shapes/partial final windows get the correct
 program and capacity. Normal batches end via the pulse program's ALL-OFF final
 state; redundant `constant(OFF)` calls are removed because they discard the
-reusable program. Stop/error/exit still explicitly force outputs OFF and delete
+reusable program. Preparing the first batch and requesting its arm fence before
+motion overlaps fence latency with movement and settling. Subsequent batches
+of a long point are armed only after reading the previous batch. Counter
+readiness replaces the final drain fence, and the two redundant normal-path
+group stops are removed. Counter memory stays bounded at 1000 windows per batch.
+Stop/error/exit still explicitly force outputs OFF and delete
 owned tasks. Limits, HALT, readiness, synchronization, width and overflow checks
 remain in effect.
 
@@ -145,9 +158,16 @@ The static scan preview is redrawn only when its inputs change.
 Saved `scan.Timing` and `run.Timing` report measured timing in milliseconds.
 `Points` is the completed-point count; `PeriodMs/Points` is the mean measured
 point interval (excluding scan startup/return/cleanup). `Last` has Move,
-Ready/settle, Acquisition, Publish and Total timings. `Last.Acquisition` further
-splits Prepare, ArmFence, Run, Drain and Read time, with hardware upload/reuse
-and counter-group counts. Sums/last-point data avoid allocating another large
+Prepare, Ready/settle, Acquisition, Publish and Total timings. The point's
+`PrepareMs` is time spent arming before movement. `Last.Acquisition` further
+splits total batch preparation, remaining ArmFence wait, Run, data-ready Drain
+and Read time. It also reports `StartMs` (software-trigger RPC), `FinishMs`
+(remaining Pulse Streamer completion wait) and `PositionMs` (explicit stage
+readiness queries), with hardware upload/reuse and counter-group counts.
+These detail fields overlap: preparation can precede motion, `StartMs` and
+`FinishMs` are inside `RunMs`, and post-read position queries are inside
+`ReadMs`. Do not sum all detail fields to estimate the point interval.
+Sums/last-point data avoid allocating another large
 per-pixel timing array. Inspect them without issuing hardware commands:
 
 ```matlab
@@ -285,7 +305,7 @@ checks cover 1D/2D/3D, independent data, unmeasured transparency, hover/marker
 coordinate mapping, layer selection, next-scan regions and colour controls.
 Code Analyzer checks the changed production files too.
 Additional fake-photon tests cover 10 ms/200 windows, partial windows, all
-detector selections, bounded long integrations, arm/drain fences, delayed USB
+detector selections, bounded long integrations, arm fences/data-ready waits, delayed USB
 data, strict overflow handling before/after reading, missing/invalid data,
 timeouts, Stop during acquisition and cleanup after setup failure. Result tests
 also check separate detector/Sum views and saved count metadata in 1D/2D/3D.
@@ -300,7 +320,10 @@ HALT during scanning, and recovery through the fake movement path.
 Monitor-policy tests cover idle/moving/original-scan/new-scan states and the
 manual motion interlock. Performance tests run the actual photon adapter with
 injected in-memory hardware APIs: one upload/counter set across repeated
-points, partial batch programs, failed software triggers, cached-trigger Stop,
+points, one arm fence per batch, no normal-path stops, arm-before-move and
+trigger-after-In-position ordering, partial batch programs, failed software
+triggers, Stop during early arming/final transfer, motion failure after arming,
+one detector completing before the other without a premature read/move,
 final cleanup/settings restoration, fast phases and real settling duration.
 No SDK or physical hardware is constructed by these tests.
 
@@ -314,7 +337,7 @@ construct a real device, initialize Setup, connect to an SDK, or send hardware
 commands. The actual adapter, wiring and integration need verification remotely.
 
 Local MATLAB R2017b validation on 19 December 2026 passed 54 scan scenarios,
-8 controller-readiness regressions, 29 photon-acquisition scenarios,
+8 controller-readiness regressions, 31 photon-acquisition scenarios,
 20 startup GUI-label regressions, 61 copied-stage-flag regressions,
 34 scan-monitor cases, actual-adapter cache/Stop/partial-window checks, classic
 1D/2D/3D result checks (including detector/Sum views and saved metadata), and

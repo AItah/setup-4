@@ -13,7 +13,7 @@ function testNewStripScanAcquisition()
         for integration = [10 10.025 125.025]
             config = plan; config.Detector = detector{1}; config.IntegrationMs = integration;
             config = NewStripScanPlan.build(config);
-            fake = NewStripScanFakePhotons(); fake.FinishDelay = 0; fake.FenceDelay = 0;
+            fake = NewStripScanFakePhotons(); fake.FinishDelay = 0; fake.FenceDelay = 0; fake.ReadyDelay = 0;
             motion = NewStripScanFakeMotion();
             acq = NewStripScanAcquisition(fake.interface()); acq.MaxWindows = 1000;
             run = NewStripScanRunner(config, motion.interface(), acq.interface());
@@ -24,6 +24,7 @@ function testNewStripScanAcquisition()
             repetitions = ceil(integration*1000/50);
             batches = ceil(repetitions/acq.MaxWindows)*config.TotalPoints;
             assert(fake.Starts == batches && fake.Reads == batches && fake.Ends == 1);
+            assert(sum(strcmp(fake.Events,'fence')) == batches, 'More than one arm fence per batch.');
             assert(isequal(fake.Enables, [1 0]));
             for channel = 1:config.ChannelCount
                 values = run.Data(:,:,:,channel);
@@ -63,6 +64,15 @@ function testNewStripScanAcquisition()
     run.start(false); complete(run);
     assert(strcmp(run.Status,'Completed') && run.Measured == 2, run.Message);
     scenarios = scenarios+1;
+    % Stop while the final marker is still transferring must not read or move.
+    fake = NewStripScanFakePhotons(); motion = NewStripScanFakeMotion();
+    acq = NewStripScanAcquisition(fake.interface());
+    run = NewStripScanRunner(plan, motion.interface(), acq.interface());
+    fake.OnReadyPoll = @() run.stop();
+    run.start(false); complete(run);
+    assert(strcmp(run.Status,'Stopped') && run.Measured == 0 && fake.Reads == 0);
+    assert(size(motion.Targets,1) == 1 && fake.Ends == 1 && fake.Enables(end) == 0);
+    scenarios = scenarios+1;
     % Stop while arming must prevent the software trigger altogether.
     fake = NewStripScanFakePhotons(); motion = NewStripScanFakeMotion();
     acq = NewStripScanAcquisition(fake.interface());
@@ -89,8 +99,8 @@ function testNewStripScanAcquisition()
     scenarios = scenarios+1;
 
     % A failed point is never committed; previously completed data survive.
-    for fault = {'overflow','overflowAfterRead','incomplete','width','length','negative','fenceTimeout','pulseTimeout'}
-        fake = NewStripScanFakePhotons(); fake.FinishDelay = 0; fake.FenceDelay = 0;
+    for fault = {'overflow','overflowAfterRead','overflowDuringDrain','incomplete','width','length','negative','fenceTimeout','pulseTimeout'}
+        fake = NewStripScanFakePhotons(); fake.FinishDelay = 0; fake.FenceDelay = 0; fake.ReadyDelay = 0;
         motion = NewStripScanFakeMotion();
         acq = NewStripScanAcquisition(fake.interface()); acq.TimeoutSeconds = 0;
         run = NewStripScanRunner(plan, motion.interface(), acq.interface());

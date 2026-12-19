@@ -128,9 +128,11 @@ function io = newStripScanPhotonInterface(resources)
             countersSize = expected;
             statistics.CounterGroups = statistics.CounterGroups+1;
         end
-        % Clear both counts and marker index while all outputs are OFF. The
-        % subsequent arm fence excludes old tags before the next Start.
-        group.stop(); group.clear(); group.start();
+        % Synchronized children start disabled; completed finite counters stop
+        % themselves when full. No extra stop/synchronization is needed here.
+        % Reset counts AND marker index before restarting. The arm fence still
+        % excludes old tags before the next Pulse Streamer trigger.
+        group.clear(); group.start();
         statistics.Batches = statistics.Batches+1;
         function keepGoing()
             drawnow;
@@ -179,7 +181,9 @@ function io = newStripScanPhotonInterface(resources)
         end
     end
     function completeBatch()
-        if ~isempty(group); group.stop(); end
+        % Each CountBetweenMarkers stops automatically when its vector fills.
+        % Keep its completed buffer intact until the next explicit clear/start.
+        assert(ready(), 'NewStripScan:Incomplete', 'Cannot complete an unfinished counting batch.');
     end
     function value = statisticsSnapshot()
         value = statistics;

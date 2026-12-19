@@ -14,7 +14,7 @@ classdef NewStripScanRunner < handle
         LastError = []
         ErrorReport = ''
         Timing = struct('Points',0,'TotalMs',0,'PeriodMs',0,'PublishMs',0, ...
-            'MoveMs',0,'AcquisitionMs',0,'Last',[])
+            'MoveMs',0,'PrepareMs',0,'AcquisitionMs',0,'Last',[])
     end
     properties
         Updated = []
@@ -38,6 +38,7 @@ classdef NewStripScanRunner < handle
         Acquired = false
         PointTime
         LastMoveMs = 0
+        LastPrepareMs = 0
         LastPointTime = []
     end
     methods
@@ -104,9 +105,16 @@ classdef NewStripScanRunner < handle
                         case 'move'
                             obj.PointTime = tic;
                             [obj.Target, obj.Sub, obj.Linear] = NewStripScanPlan.point(obj.Plan, obj.Next);
+                            obj.LastPrepareMs = 0;
+                            if ~isempty(obj.Acquisition) && isfield(obj.Acquisition,'Prepare')
+                                obj.Acquisition.Prepare(obj.Plan.IntegrationMs, obj.pointContext());
+                                obj.LastPrepareMs = toc(obj.PointTime)*1000;
+                                obj.Motion.Check();
+                                if obj.StopRequested; return; end
+                            end
                             obj.MoveTime = tic;
                             obj.Motion.Move(obj.Target); % Existing move path waits and pumps GUI events.
-                            obj.LastMoveMs = toc(obj.PointTime)*1000;
+                            obj.LastMoveMs = toc(obj.MoveTime)*1000;
                             obj.State = 'wait';
                             proceed = true;
                         case {'wait', 'returnWait'}
@@ -159,10 +167,7 @@ classdef NewStripScanRunner < handle
                                 obj.checkArrivalTimeout(state);
                                 return
                             end
-                            context = struct('Plan', obj.Plan, 'PointNumber', obj.Next, ...
-                                'Subscripts', obj.Sub, 'IsStopped', @() obj.isStopped(), ...
-                                'Check', @() obj.Motion.Check(), ...
-                                'CheckPosition', @() obj.checkPointPosition());
+                            context = obj.pointContext();
                             acquisitionTime = tic;
                             value = obj.Measure(obj.Plan.IntegrationMs, obj.Position, context);
                             acquisitionMs = toc(acquisitionTime)*1000;
@@ -187,10 +192,11 @@ classdef NewStripScanRunner < handle
                             obj.Next = obj.Next + 1;
                             obj.Timing.Points = obj.Measured;
                             obj.Timing.MoveMs = obj.Timing.MoveMs + obj.LastMoveMs;
+                            obj.Timing.PrepareMs = obj.Timing.PrepareMs + obj.LastPrepareMs;
                             obj.Timing.AcquisitionMs = obj.Timing.AcquisitionMs + acquisitionMs;
-                            lastTiming = struct('MoveMs',obj.LastMoveMs,'AcquisitionMs',acquisitionMs, ...
+                            lastTiming = struct('MoveMs',obj.LastMoveMs,'PrepareMs',obj.LastPrepareMs,'AcquisitionMs',acquisitionMs, ...
                                 'TotalMs',toc(obj.PointTime)*1000);
-                            lastTiming.ReadyMs = max(0,lastTiming.TotalMs-obj.LastMoveMs-acquisitionMs);
+                            lastTiming.ReadyMs = max(0,lastTiming.TotalMs-obj.LastPrepareMs-obj.LastMoveMs-acquisitionMs);
                             lastTiming.PeriodMs = lastTiming.TotalMs;
                             if ~isempty(obj.LastPointTime); lastTiming.PeriodMs = toc(obj.LastPointTime)*1000; end
                             obj.LastPointTime = tic;
@@ -291,6 +297,11 @@ classdef NewStripScanRunner < handle
         end
     end
     methods (Access = private)
+        function context = pointContext(obj)
+            context = struct('Plan',obj.Plan,'PointNumber',obj.Next, ...
+                'Subscripts',obj.Sub,'IsStopped',@() obj.isStopped(), ...
+                'Check',@() obj.Motion.Check(),'CheckPosition',@() obj.checkPointPosition());
+        end
         function checkPointPosition(obj)
             state = obj.readState();
             obj.Position = state.Position;

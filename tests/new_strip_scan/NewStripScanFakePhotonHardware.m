@@ -30,10 +30,16 @@ classdef NewStripScanFakePhotonHardware < handle
         GroupsCreated = 0
         CountersCreated = 0
         Deleted = 0
+        Fences = 0
+        GroupStops = 0
+        GroupClears = 0
+        GroupStarts = 0
         Enables = []
         FailRearm = false
         FailStart = false
         OnStart = []
+        OnFence = []
+        ReadyDelays = [0 0]
         EnabledHistory = []
     end
     methods
@@ -86,8 +92,14 @@ classdef NewStripScanFakePhotonHardware < handle
                 group = obj.Groups{g};
                 if isvalid(group) && group.Running
                     for k = 1:numel(group.Counters)
-                        group.Counters{k}.Ready = true;
+                        task = group.Counters{k};
+                        task.Pending = true;
+                        if task.ReadyAfterPolls == 0
+                            task.Ready = true;
+                            task.Running = false;
+                        end
                     end
+                    group.Running = ~all(cellfun(@(c) c.Ready,group.Counters));
                 end
             end
             tf = true;
@@ -101,11 +113,17 @@ classdef NewStripScanFakePhotonHardware < handle
                 proxy = varargin{1};
                 task.Size = varargin{5};
                 task.Channel = 1 + strcmp(varargin{2},'counts2');
+                task.ReadyAfterPolls = obj.ReadyDelays(task.Channel);
+                task.Group = proxy;
                 proxy.Counters{end+1} = task;
                 obj.CountersCreated = obj.CountersCreated+1;
             end
         end
-        function value = getFence(~); value = 1; end
+        function value = getFence(obj)
+            obj.Fences = obj.Fences+1;
+            value = obj.Fences;
+            if ~isempty(obj.OnFence); obj.OnFence(); end
+        end
         function tf = waitForFence(~,~,~); tf = true; end
         function value = getOverflowsAndClear(~); value = 0; end
     end
