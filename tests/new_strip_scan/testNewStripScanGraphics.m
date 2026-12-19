@@ -231,6 +231,43 @@ function testNewStripScanGraphics()
         assert(saved.Measured == 1 && saved.Intensity(1) == 29 && nnz(plot.AlphaData) == 1);
         view.close();
     end
+    % Crosshair timers must not repaint the active or previous result windows
+    % during a scan. Strip/final refreshes still update the active position;
+    % ordinary idle polling resumes afterwards. No controller IO is involved.
+    hadPosition = isappdata(groot,'NV_LAB_newStripScanPosition');
+    oldPosition = getappdata(groot,'NV_LAB_newStripScanPosition');
+    hadLease = isappdata(groot,'NV_LAB_newStripScanLease');
+    oldLease = getappdata(groot,'NV_LAB_newStripScanLease');
+    restore = onCleanup(@() restoreCrosshairState(hadPosition,oldPosition,hadLease,oldLease));
+    setappdata(groot,'NV_LAB_newStripScanPosition',struct('Position',[9 20 30],'Time',now));
+    setappdata(groot,'NV_LAB_newStripScanLease','fake crosshair scan lease');
+    plan = views{2}.Plan;
+    previous = NewStripScanResult(plan,@setRegion,'off'); previousData = previous.Data;
+    fake = NewStripScanFakeMotion();
+    run = NewStripScanRunner(plan,fake.interface(),@(~,~,~) 31);
+    view = NewStripScanResult(plan,@setRegion,'off');
+    run.start(false); view.attach(run); run.Updated = @(r) view.sync(r,true);
+    activeLabel = stagePositionLabel(view.Figure);
+    oldLabel = stagePositionLabel(previous.Figure);
+    activeBefore = activeLabel.String; previousBefore = oldLabel.String;
+    setappdata(groot,'NV_LAB_newStripScanPosition',struct('Position',[10 20 31],'Time',now));
+    tickCrosshairTimers();
+    assert(strcmp(activeLabel.String,activeBefore) && strcmp(oldLabel.String,previousBefore));
+    for point = 1:plan.Counts(1); run.advance(true); end
+    assert(~strcmp(activeLabel.String,activeBefore) && strcmp(oldLabel.String,previousBefore));
+    activeBefore = activeLabel.String;
+    setappdata(groot,'NV_LAB_newStripScanPosition',struct('Position',[11 20 30],'Time',now));
+    tickCrosshairTimers();
+    assert(strcmp(activeLabel.String,activeBefore) && strcmp(oldLabel.String,previousBefore));
+    % The active run alone also inhibits its timer, even with an injected
+    % motion adapter that does not reserve the global hardware lease.
+    rmappdata(groot,'NV_LAB_newStripScanLease');
+    tickCrosshairTimers();
+    assert(strcmp(activeLabel.String,activeBefore) && ~strcmp(oldLabel.String,previousBefore));
+    run.stop();
+    assert(~strcmp(activeLabel.String,activeBefore)); % Stop forces the latest position immediately.
+    assert(isequaln(previous.Data,previousData));
+    view.close(); previous.close(); clear restore
     root = fileparts(fileparts(fileparts(mfilename('fullpath'))));
     output = fullfile(root, '.local', 'new-strip-scan');
     if exist(output, 'dir')
@@ -244,6 +281,31 @@ function testNewStripScanGraphics()
         value = struct('Counts',[20 40], 'IntegrationMs',10, 'Windows',200, 'Kcps',[2 4]);
     end
     function imageChanged(~,~); imageWrites = imageWrites+1; end
+end
+
+function tickCrosshairTimers()
+    timers = timerfindall('Name','NV_LAB_newStripScanCrosshair');
+    for k = 1:length(timers)
+        callback = timers(k).TimerFcn;
+        callback(timers(k),[]);
+    end
+end
+function label = stagePositionLabel(figure)
+    controls = findobj(figure,'Style','text');
+    for k = 1:numel(controls)
+        value = controls(k).String;
+        if ischar(value) && strncmp(value,'Stage:',6)
+            label = controls(k);
+            return
+        end
+    end
+    error('Test:StageLabel','Stage position label is missing.');
+end
+function restoreCrosshairState(hadPosition,position,hadLease,lease)
+    if hadPosition; setappdata(groot,'NV_LAB_newStripScanPosition',position);
+    elseif isappdata(groot,'NV_LAB_newStripScanPosition'); rmappdata(groot,'NV_LAB_newStripScanPosition'); end
+    if hadLease; setappdata(groot,'NV_LAB_newStripScanLease',lease);
+    elseif isappdata(groot,'NV_LAB_newStripScanLease'); rmappdata(groot,'NV_LAB_newStripScanLease'); end
 end
 
 function closeResultWindows()

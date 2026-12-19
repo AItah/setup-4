@@ -157,7 +157,12 @@ fast-axis positions, including snake and 3D scans. A 1D scan is one strip and
 gets its automatic plot update on completion. Explicit controls/save can still
 refresh immediately. Completion, Stop, Returning and error force the partial
 strip to display. Hover/pins read the newest run data between strip updates;
-the SmarAct live monitor and position crosshairs retain their independent timers.
+the SmarAct live monitor retains its independent timer. Result-window position
+lines/text update with completed strips and final/Stop/error frames. Their
+independent cache-only timers skip all redraw work while a new scan/move owns
+the stage, including in previous result windows. The active result also skips
+timer redraws while its own run is active. Idle crosshair updates resume after
+ownership is released; explicit plot interactions can still refresh immediately.
 The setup form's periodic rebuild is skipped during a running scan; startup,
 completion and explicit setup edits still update its controls.
 The static scan preview is redrawn only when its inputs change.
@@ -381,6 +386,10 @@ point hover, layer data, palette preservation and no status-only image rewrite.
 Strip-refresh regressions drive actual per-point callbacks in 1D/2D/3D, check
 one plot-data update per complete strip and live hover between updates, and
 verify that Stop/failure mid-strip flush the collected partial data.
+Crosshair regressions invoke the real result-window timer callbacks with fake
+cached XYZ data: active/previous windows stay unchanged during a scan, the
+active crosshair updates at a strip boundary and Stop, idle updates resume,
+and previous result data remain intact.
 Performance tests run the actual photon adapter with
 injected in-memory hardware APIs: one upload/counter set across repeated
 points, one arm fence per batch, no normal-path stops, arm-before-move and

@@ -180,7 +180,7 @@ classdef NewStripScanResult < handle
             obj.setStyle();
             obj.render();
             obj.PositionTimer = timer('Name', 'NV_LAB_newStripScanCrosshair', 'ExecutionMode', 'fixedSpacing', ...
-                'Period', 0.5, 'BusyMode', 'drop', 'TimerFcn', @(~,~) obj.crosshair());
+                'Period', 0.5, 'BusyMode', 'drop', 'TimerFcn', @(~,~) obj.positionTick());
             start(obj.PositionTimer);
             obj.Constructed = true;
         end
@@ -480,6 +480,18 @@ classdef NewStripScanResult < handle
             if ~isgraphics(obj.Figure); return; end
             obj.StatusLabel.String = run.Message;
             obj.StopButton.Enable = 'off';
+            obj.crosshair();
+        end
+
+        function positionTick(obj)
+            % The active plot updates its measured-position line with each strip.
+            % Previous result windows must not repaint during another scan/move.
+            % Keep the separate SmarAct monitor live; this cache-only timer resumes
+            % when motion ownership is released, without touching hardware.
+            if isappdata(groot,'NV_LAB_newStripScanLease') || ...
+                    (~isempty(obj.Run) && isvalid(obj.Run) && obj.Run.Running)
+                return
+            end
             obj.crosshair();
         end
 
