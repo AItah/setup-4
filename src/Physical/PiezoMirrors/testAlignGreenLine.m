@@ -31,13 +31,13 @@ cfgBoth = struct('positionFile', '', 'controllers', {{gCtrl, sCtrl}}, 'mirrors',
 cfgGreen = struct('positionFile', '', 'controllers', {{gCtrl}}, 'mirrors', {gMir});
 cfgSted = struct('positionFile', '', 'controllers', {{sCtrl}}, 'mirrors', {sMir});
 
-M = struct('zF', 4898.89, 'x0', 3326.80, 'y0', 728.76, 'p0', 0.425, 'f0', 0.475, 'fV', 0.475, 'visW', 0.5, ...
+M = struct('film', 1, 'zF', 4898.89, 'x0', 3326.80, 'y0', 728.76, 'p0', 0.425, 'f0', 0.475, 'fV', 0.475, 'visW', 0.5, ...
     'gF', 1.0, 'cA', [0.002 0.0015], 'cB', [0.001 -0.0025], 'plus', 1.3, 'amp', 400, 'noise', 15, ...
     'ax', [0.10 0.05]);
 tA = 0; tB = 0; last = [0 0 0 0];
-nScan = 0; zeroCalls = []; zeroAll = false; fault = struct('yz', [], 'pos', [], 'jump', [], 'dim', [], 'dark', []); faultSeen = []; fastSeen = []; maxTrav = 0; runStart = [0 0 0 0]; aLog = zeros(0, 2);
+nScan = 0; nLine = 0; lineX = zeros(0, 3); xyMid = zeros(0, 5); zeroCalls = []; zeroAll = false; fault = struct('yz', [], 'pos', [], 'jump', [], 'dim', [], 'dark', []); faultSeen = []; fastSeen = []; maxTrav = 0; runStart = [0 0 0 0]; aLog = zeros(0, 2);
 A = struct(); asked = {}; askCnt = {}; given = {};
-common = struct('zFocus', M.zF, 'zPlanes', M.zF + [-1.5 1.5], 'centre', [M.x0 M.y0], 'scanFcn', @fakeScan, ...
+common = struct('zFocus', M.zF, 'zPlanes', M.zF + [-1.5 1.5], 'centre', [M.x0 + 0.25, M.y0 - 0.15], 'scanFcn', @fakeScan, ...
     'settle_s', 0, 'outDir', '', 'live', false, 'answerFcn', @answer, ...
     'knownDir', struct('green1', -1, 'green2', -1));      % (the model: a + step raises both balances)
 
@@ -60,6 +60,21 @@ check(c1(1) == 0 && c1(3) == 0 && c1(2) ~= 0 && c1(4) ~= 0, sprintf('only the y 
 check(isequal(stedCnt(), st0), sprintf('the STED mirrors did not move: %s', mat2str(stedCnt())));
 check(maxTrav <= 400, sprintf('never more than 400 steps from the start: at most %d', maxTrav));
 check(all(fastSeen), sprintf('every scan a fast scan (%d scans)', numel(fastSeen)));
+% THE XY STEP (16 Dec): an xy scan before every line, its middle found, the line through it
+nXY = numel(res.xy); nLn = numel(res.lines);
+check(nXY == nLn, sprintf('an xy scan before every line: %d xy scans, %d lines', nXY, nLn));
+err = NaN(nXY, 2);
+for ii = 1:nXY
+    jj = find(xyMid(:, 1) == res.xy(ii).scan, 1);
+    if ~isempty(jj) && res.xy(ii).R.ok, err(ii, :) = res.xy(ii).mid - xyMid(jj, 3:4); end
+end
+isF = strcmp({res.xy.label}, 'the focus');
+check(all(abs(err(:, 1)) < 0.06) && all(abs(err(isF, 2)) < 0.06), sprintf(['the middles found: x within %.0f nm ' ...
+    '(all), y within %.0f nm (at the focus) of the true middle'], 1000 * max(abs(err(:, 1))), 1000 * max(abs(err(isF, 2)))));
+iPl = abs(lineX(:, 2) - M.zF) > 0.3;
+check(any(iPl) && all(abs(lineX(iPl, 3) - M.x0) < 0.06), sprintf(['the plane y lines went through the ring''s ' ...
+    'middle: x %.3f..%.3f (true %.3f; the run started at x %.3f)'], min(lineX(iPl, 3)), max(lineX(iPl, 3)), M.x0, ...
+    common.centre(1)));
 nR = max([res.planes.round]);
 check(numel(res.yz) == 1 + nR && all(cellfun(@(Y) Y.ok, res.yz)), sprintf('a YZ scan before and after each round: %d', ...
     numel(res.yz)));
@@ -88,7 +103,8 @@ check(res.ok && numel(res.planes) == 2 && all([res.planes.settled]), sprintf('al
 check(isequal(res.counters.final.green1, [0 0]) && isequal(res.counters.final.green2, [0 0]), ...
     'nothing moved');
 check(isempty(PiezoMirrors.getInstanceIfExists()), 'the connection it opened is closed again');
-check(nScan == 17, sprintf('%d scans (YZ, 3 x lines, 3 measurements of 2 lines per plane, YZ)', nScan));
+check(nScan == 32, sprintf(['%d scans (YZ; for the targets 3 xy scans + 3 x lines; per plane 3 measurements of ' ...
+    '2 xy scans + 2 lines; YZ)'], nScan));
 
 % ---------------- 3. the light falls below half: back, then continue, then stop ----------------
 openBoth(); st0 = stedCnt();
@@ -210,6 +226,28 @@ end
 check(numel(pl) >= 3 && any([pl(2:end).round] == 2), sprintf('then the run went on (%d planes, %d rounds)', ...
     numel(pl), max([pl.round])));
 
+% ---------------- 6d. a dark film (16 Dec 17:00: background ~4 kcps, the bead ~3000) ----------------
+openBoth();
+resetOptics(0.425, 0.475, 0.475, 0.5);
+M.film = 0.003; M.amp = 3000; M.noise = 3;
+setAnswers(struct('sym', 'stay', 'dim', 'continue'));
+[aA0, aB0] = truth();
+res = alignGreenLine(common);
+[aA1, aB1] = truth();
+M.film = 1; M.amp = 400; M.noise = 15;
+check(any(contains(res.scanLog, 'judged by the spot')) && ~any(strcmp(asked, 'scan')), sprintf(['dark film: the light ' ...
+    'judged by the spot, no scan taken as odd (%d questions: %s)'], numel(asked), strjoin(unique(asked), ', ')));
+check(res.ok && abs(aA1 - M.ax(1)) < 0.15 && abs(aB1 - M.ax(2)) < 0.15, sprintf(['dark film: aligned (below %+.2f -> ' ...
+    '%+.2f, above %+.2f -> %+.2f; %s)'], aA0, aA1, aB0, aB1, res.stopReason));
+
+% ---------------- 6e. small values (the user, 16 Dec: "allow me to enter small values") ----------------
+msg = '';
+try, alignGreenLine(setfield(common, 'minStep', 0)); catch e, msg = e.message; end %#ok<SFLD>
+check(contains(msg, 'smallest is 1'), sprintf('minStep 0 is refused in plain words ("%s")', msg));
+msg = '';
+try, alignGreenLine(setfield(common, 'zPlanes', common.zFocus + [0 1])); catch e, msg = e.message; end %#ok<SFLD>
+check(contains(msg, 'AT the focus'), sprintf('a plane at the focus is refused ("%s")', msg));
+
 % ---------------- 7. no mix-ups: a STED mirror, or a connection without green ----------------
 PiezoMirrors.close();
 cfgBad = cfgGreen; cfgBad.mirrors{1}.group = 'sted';
@@ -225,7 +263,7 @@ o7.knownDir = struct('sted2', -1, 'sted1', -1);
 PiezoMirrors.close(); PiezoMirrors.init(cfgBoth);
 st0 = stedCnt();
 check(strcmp(threw(o7), 'alignGreenLine:group') && isequal(stedCnt(), st0), 'planeMirrors = sted: refused');
-o7 = common; o7.zPlanes = M.zF + [-0.1 1.5];
+o7 = common; o7.zPlanes = M.zF + [-0.01 1.5];   % (0.1 um is allowed since 16 Dec - the user; only AT the focus is refused)
 check(strcmp(threw(o7), 'alignGreenLine:opts'), 'a z point on the focus: refused');
 o7 = common; o7.knownDir = struct('green1', -1);
 check(strcmp(threw(o7), 'alignGreenLine:knownDir'), 'no direction for green2 (no probe): refused');
@@ -242,27 +280,44 @@ ok = nFail == 0;
         [aa, ab] = truth(); aLog(nScan, :) = [aa ab];     % (the true lean at each scan)
         fastSeen(end + 1) = oo.fastScan; %#ok<AGROW>
         if strcmp(oo.kind, 'line')
+            nLine = nLine + 1;
             if strcmp(oo.dir, 'y')
                 pos = c(2) + linspace(-oo.half, oo.half, oo.n);
-                p = profile(pos, z, 'y');
+                p = profile(pos, z, 'y', c(1));
+                lineX(end + 1, :) = [nScan, z, c(1)]; %#ok<AGROW>      % (where the y lines went: x)
             else
                 pos = c(1) + linspace(-oo.half, oo.half, oo.n);
-                p = profile(pos, z, 'x');
+                p = profile(pos, z, 'x', c(2));
             end
             if zeroAll || ismember(nScan, zeroCalls), p = zeros(size(p)); end
             S = struct('p', p, 'pos', pos, 'stage', [c(1) c(2) z]);
-            % today's faults (15 Dec 2026), each once
-            if ismember(nScan, fault.pos), S.stage(3) = z + 0.4; faultSeen(end + 1) = nScan; end
-            if ismember(nScan, fault.jump)
+            % today's faults (15 Dec 2026), each once (counted in LINES: the
+            % xy scans between them would move the scan numbers)
+            if ismember(nLine, fault.pos), S.stage(3) = z + 0.4; faultSeen(end + 1) = nScan; end
+            if ismember(nLine, fault.jump)
                 i1 = numel(p) - 6; S.p(i1:end) = S.p(i1:end) + 0.3 * median(S.p(end - 4:end));   % (a slip)
                 faultSeen(end + 1) = nScan;
             end
-            if ismember(nScan, fault.dim), S.p = 0.4 * S.p; faultSeen(end + 1) = nScan; end    % (a dark line)
-            if ismember(nScan, fault.dark), S.p(1:5) = 0.6 * S.p(1:5); faultSeen(end + 1) = nScan; end   % (a dark start)
+            if ismember(nLine, fault.dim), S.p = 0.4 * S.p; faultSeen(end + 1) = nScan; end    % (a dark line)
+            if ismember(nLine, fault.dark), S.p(1:5) = 0.6 * S.p(1:5); faultSeen(end + 1) = nScan; end   % (a dark start)
+        elseif strcmp(oo.kind, 'xy')
+            % the light in xy: a ring of radius d around (x0, the spot's y),
+            % brighter on one side - a line through its middle along y shows
+            % the two lobes of the line model, weights (1 +- a)/2 - on the film
+            xv = c(1) + linspace(-oo.half, oo.half, oo.n); yv = c(2) + linspace(-oo.half, oo.half, oo.n);
+            [~, bg, Am, ccy, ay, d, s] = lobes(yv, z, 'y');
+            [~, ~, ~, ccx, ax] = lobes(xv, z, 'x');
+            [X, Y] = meshgrid(xv, yv);
+            th = atan2(Y - ccy, X - ccx); rr = hypot(X - ccx, Y - ccy);
+            w = max(0, (1 - ay * sin(th) - ax * cos(th)) / 2);
+            img = max(0.3, bg + Am * w .* exp(-(rr - d) .^ 2 / (2 * s ^ 2)) + M.noise * randn(oo.n));
+            if zeroAll || ismember(nScan, zeroCalls), img = zeros(oo.n); end
+            xyMid(end + 1, :) = [nScan, z, ccx, ccy, 0]; %#ok<AGROW>    % (the true middle)
+            S = struct('img', img, 'x', xv, 'y', yv);
         else
             y = c(2) + linspace(-oo.half, oo.half, oo.n);
             img = zeros(numel(oo.zv), oo.n);
-            for i = 1:numel(oo.zv), img(i, :) = profile(y, oo.zv(i), 'y'); end
+            for i = 1:numel(oo.zv), img(i, :) = profile(y, oo.zv(i), 'y', c(1)); end
             if ismember(nScan, fault.yz)                            % (flat backward lines)
                 img(2:2:end, :) = mean(img(:)) + 3 * randn(size(img(2:2:end, :)));
                 faultSeen(end + 1) = nScan;
@@ -271,7 +326,17 @@ ok = nFail == 0;
         end
     end
 
-    function p = profile(u, z, dir)
+    function p = profile(u, z, dir, across)
+        % a line along dir; across = its other coordinate (the light falls off
+        % away from the spot's middle; the shape along the line is the same)
+        [g, bg, Am] = lobes(u, z, dir);
+        if strcmp(dir, 'y'), [~, ~, ~, ccA] = lobes(across, z, 'x'); else, [~, ~, ~, ccA] = lobes(across, z, 'y'); end
+        w = exp(-(across - ccA) ^ 2 / (2 * 0.6 ^ 2));      % (1 through the middle)
+        p = max(0.3, bg + Am * w * g + M.noise * randn(size(u)));
+    end
+
+    function [g, bg, Am, cc, a, d, s] = lobes(u, z, dir)
+        % the two lobes along dir (weights (1 +- a)/2), the film, the light
         [aA, aB, f] = truth();
         dz = z - M.zF;
         L = exp(-(f - M.fV) ^ 2 / (2 * M.visW ^ 2));
@@ -282,10 +347,9 @@ ok = nFail == 0;
         end
         a = max(-1, min(1, a * min(1, abs(dz) / 1.5)));
         s = 0.28 * sqrt(1 + (dz / 2) ^ 2); d = 0.1 + 0.4 * min(1, abs(dz) / 1.5);
-        bg = L * (300 + 1400 * exp(-dz ^ 2 / (2 * 1.2 ^ 2)));
+        bg = L * M.film * (300 + 1400 * exp(-dz ^ 2 / (2 * 1.2 ^ 2)));
         Am = L * M.amp * exp(-dz ^ 2 / (2 * 2.5 ^ 2));
-        p = bg + Am * ((1 + a) / 2 * exp(-(u - (cc - d)) .^ 2 / (2 * s ^ 2)) + ...
-            (1 - a) / 2 * exp(-(u - (cc + d)) .^ 2 / (2 * s ^ 2))) + M.noise * randn(size(u));
+        g = (1 + a) / 2 * exp(-(u - (cc - d)) .^ 2 / (2 * s ^ 2)) + (1 - a) / 2 * exp(-(u - (cc + d)) .^ 2 / (2 * s ^ 2));
     end
 
     function track()
@@ -315,7 +379,8 @@ ok = nFail == 0;
     function openBoth()
         PiezoMirrors.close();
         PiezoMirrors.init(cfgBoth);
-        last = cnts(); runStart = last; maxTrav = 0; nScan = 0; fastSeen = []; aLog = zeros(0, 2);
+        last = cnts(); runStart = last; maxTrav = 0; nScan = 0; nLine = 0; fastSeen = []; aLog = zeros(0, 2);
+        lineX = zeros(0, 3); xyMid = zeros(0, 5);
         tA = 0; tB = 0;
     end
 

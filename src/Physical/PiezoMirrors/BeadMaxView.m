@@ -16,6 +16,8 @@ classdef BeadMaxView < handle
         stopRequested = ''
         explainLog = {}
         explanation = {}
+        pauseRequested = false  % Pause pressed (cleared by Continue)
+        paused = false          % the routine is waiting (for Continue)
     end
 
     properties
@@ -26,7 +28,7 @@ classdef BeadMaxView < handle
         axXY; hImg; hPt; hHist; hCbar = []
         axK; hK = gobjects(2, 2); hKept
         axR; hR = gobjects(1, 2)
-        hExplain; hStop; hFinish; hStatus
+        hExplain; hStop; hFinish; hStatus; hPause
         reads = zeros(0, 6); rounds = zeros(0, 4)
     end
 
@@ -79,10 +81,49 @@ classdef BeadMaxView < handle
             obj.hFinish = uicontrol(obj.fig, 'Style', 'pushbutton', 'Units', 'normalized', ...
                 'Position', [0.22 0.012 0.22 0.056], 'String', 'Finish this round, then stop', ...
                 'FontSize', 11, 'Callback', @(~, ~) obj.requestStop('finish'));
+            obj.hPause = uicontrol(obj.fig, 'Style', 'pushbutton', 'Units', 'normalized', ...
+                'Position', [0.45 0.012 0.2 0.056], 'String', 'Pause: change laser power', ...
+                'FontSize', 11, 'Callback', @(~, ~) obj.togglePause());
             obj.hStatus = uicontrol(obj.fig, 'Style', 'text', 'Units', 'normalized', ...
-                'Position', [0.45 0.012 0.54 0.045], 'String', 'running', 'FontSize', 10, ...
+                'Position', [0.66 0.012 0.33 0.045], 'String', 'running', 'FontSize', 10, ...
                 'HorizontalAlignment', 'left', 'BackgroundColor', 'w');
             drawnow;
+        end
+
+        function togglePause(obj)
+            % Pause: the run stops after the current reading (mirrors stay)
+            % so the laser power can be changed by hand; pressed again
+            % (Continue) it goes on. Pressed again before the pause began: cancelled.
+            obj.pauseRequested = ~obj.pauseRequested;
+            if ~obj.isOpen(), return; end
+            if obj.pauseRequested && ~obj.paused
+                set(obj.hPause, 'String', 'Pausing after this reading... (press again: cancel)');
+            elseif ~obj.pauseRequested && ~obj.paused
+                set(obj.hPause, 'String', 'Pause: change laser power');
+            end
+            drawnow;
+        end
+
+        function waitPause(obj, msg)
+            % called by the routine at a safe point: wait for Continue (or STOP)
+            obj.paused = true;
+            if obj.isOpen()
+                set(obj.hPause, 'String', 'Continue (the power is set)', 'BackgroundColor', [0.2 0.65 0.3], ...
+                    'ForegroundColor', 'w', 'FontWeight', 'bold');
+                obj.setStatus(msg);
+                figure(obj.fig);
+                beep;
+            end
+            while obj.isOpen() && obj.pauseRequested && ~strcmp(obj.stopRequested, 'now')
+                pause(0.1);
+            end
+            obj.pauseRequested = false;
+            obj.paused = false;
+            if obj.isOpen()
+                set(obj.hPause, 'String', 'Pause: change laser power', 'BackgroundColor', [0.94 0.94 0.94], ...
+                    'ForegroundColor', 'k', 'FontWeight', 'normal');
+                obj.setStatus('running');
+            end
         end
 
         function tf = isOpen(obj)
@@ -162,7 +203,7 @@ classdef BeadMaxView < handle
         function done(obj, s)
             obj.setStatus(s);
             if obj.isOpen()
-                set([obj.hStop obj.hFinish], 'Enable', 'off');
+                set([obj.hStop obj.hFinish obj.hPause], 'Enable', 'off');
                 set(obj.fig, 'CloseRequestFcn', 'closereq', 'WindowKeyPressFcn', '');
             end
         end

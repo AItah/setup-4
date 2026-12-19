@@ -1,0 +1,179 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Setup 4, 16 Dec 2026: scan fixes and the gold bead, green and red</title>
+<style>
+  body { font-family: Segoe UI, Arial, sans-serif; max-width: 1100px; margin: 24px auto; padding: 0 20px; color: #191919; line-height: 1.55; }
+  h1 { font-size: 24px; font-weight: 600; margin-bottom: 4px; }
+  h2 { font-size: 20px; font-weight: 600; margin-top: 36px; border-bottom: 1px solid #ddd; padding-bottom: 4px; }
+  h3 { font-size: 16px; font-weight: 600; margin: 22px 0 6px; }
+  .note { color: #666; font-size: 14px; }
+  .key { background: #eef5fd; border-left: 4px solid #257de0; padding: 10px 14px; margin: 14px 0; }
+  .key.red { background: #fdeeee; border-left-color: #ec4647; }
+  .open { background: #fff6ec; border-left: 4px solid #f47230; padding: 10px 14px; margin: 14px 0; }
+  img { max-width: 100%; border: 1px solid #e5e5e5; margin: 8px 0 2px; }
+  .cap { font-size: 13px; color: #555; margin-bottom: 16px; }
+  table { border-collapse: collapse; font-size: 14px; margin: 8px 0 16px; }
+  th, td { border: 1px solid #ddd; padding: 4px 10px; text-align: left; vertical-align: top; }
+  th { background: #f5f5f5; font-weight: 600; }
+  td.n { text-align: right; white-space: nowrap; }
+  code { background: #f3f3f3; padding: 1px 4px; border-radius: 3px; font-size: 13px; }
+  ol.steps > li { margin-bottom: 14px; }
+  .t { color: #666; font-weight: 600; }
+</style>
+</head>
+<body>
+
+<h1>Setup 4, 16 Dec 2026: scan fixes and the gold bead, green and red</h1>
+<p class="note">Put together from git (branch <code>sted</code>), the piezo mirror GUI log (272 mirror moves), the STED camera alignment records, the 265 scans in _AutoSave and the day's chat. Times are local. Peaks in the text are 3&times;3-pixel averages; picture titles give the single brightest pixel, so they can be a little higher. Mirror positions are the KIM101 step counters [x y]: green1 = Ch1/Ch2 (far from the sample), green2 = Ch3/Ch4 (near the sample).</p>
+
+<div class="key red"><b>Found: the aligned gold bead in red.</b> After the STED beam was aligned on the camera (18:49&ndash;18:58, light +124%), the gold bead scanned with the STED laser alone (0.08 W, green off) is a clean, round spot: <b>peak 5&nbsp;600 kcps, at stage (3324.19, 734.00), z 4906.55</b> (19:06). Its focus is 1.5 &micro;m higher in z than the green one.</div>
+
+<div class="key"><b>Also today.</b> The fast-scan timeouts are fixed and pushed. On the green beam, walking <b>green1 Ch2 from 350 to 2050 steps (16:30&ndash;16:53)</b> took the background under the bead from about 700 to 22 kcps, so the bead now shows as a clean spot. Sweeping <b>green2 Ch3</b> (17:00&ndash;17:09) then brought its peak back up to about 4&nbsp;900 kcps. New green alignment code is written and tested offline, but not yet proven on the setup.</div>
+
+<img src="2026-12-16_img/f1_day.png" alt="Peak and background of every scan of the day">
+<div class="cap">Every scan of the day: the bead's peak (blue) and the scan's background (orange, the median of the scan), on a log scale. The grey bands are the steps: 10 is red (STED, part 2), 1&ndash;9 are green (part 3). The background falls by about 30&times; during green step 6.</div>
+
+<h2>1. Fixes</h2>
+
+<h3>1.1 Scans timing out after the first line: fixed, committed and pushed</h3>
+<p>The problem: a fast scan sometimes timed out after its first line and never recovered.</p>
+<table>
+<tr><th>Commit</th><th>What it changed</th></tr>
+<tr><td><code>f351553</code><br>12:07</td><td>A retried line now restarts the Time Tagger count. A timed-out read had stopped the count, so every retry failed too. The count is also synced and cleared before it starts, and the stage waits 2 s at line 1 so the first line starts on a settled stage.</td></tr>
+<tr><td><code>480c829</code><br>13:22</td><td><b>The cause of the lost pulse.</b> The MCS2 trigger output was busy for 100 &micro;s per pulse. On backward lines the stage jumps, two trigger positions came within 100 &micro;s, and the second pulse was lost, so the line was one pulse short and timed out. The pulse is now 10 &micro;s, and the position-compare window is wider by half a pixel on each side, as SmarAct advises. A timeout now reports how many pulses the line got and where the stage stopped.</td></tr>
+</table>
+<p>Checked on 16 Dec scans: no shift between forward and backward lines, and the spot doesn't move. You confirmed it worked at about 13:13. Both commits are pushed to <code>origin/sted</code>.</p>
+
+<h3>1.2 StedAlignApp (fits the gold-bead scans, suggests mirror moves)</h3>
+<ul>
+<li>Added as you sent it (<code>5196f36</code>).</li>
+<li>Your requests, added but not committed (you said "not yet"):
+  <ul>
+  <li>the action to take shown in a bold box;</li>
+  <li>an <i>Expected</i> tab with the predicted scan pictures along the suggested move;</li>
+  <li>the target is a symmetric bead, not the fiber offset.</li>
+  </ul></li>
+<li>Merged with your second version (StedAlignApp (1).m) and its full crescent fit.</li>
+</ul>
+<div class="open">Open: at 14:38 you reported it gave no good crescent fit.</div>
+
+<h3>1.3 Green alignment code</h3>
+<table>
+<tr><th>File</th><th>What</th><th>State</th></tr>
+<tr><td><code>alignGreenLine.m</code></td><td>
+<ul style="margin:0; padding-left:18px">
+<li>Your run at 16:26 stopped on a false "absurd point": the bead's peak looked absurd next to a dim line. Fixed: only a lone point counts now.</li>
+<li>As you asked: at every z, an <b>xy scan first, its middle found</b> (new <code>greenRingCentre.m</code>: a spot, or the middle of a ring), then the lines go through that middle.</li>
+<li>A clearer window (picture below).</li>
+<li>Handles the new dark background: the light is judged by the spot, and dim rows are no longer taken for lost lines.</li>
+<li>Small values allowed: a smallest move of 1 step, planes close to the focus.</li>
+</ul></td>
+<td>45/45 offline checks. A safety commit (<code>0643a59</code>) was made before these changes; the changes themselves are not committed.</td></tr>
+<tr><td><code>greenTwoZScan.m</code> (new)</td><td>Your "simplify" request: at each z, an xy scan, its middle, then an x line and a y line through it. No questions, no mirror moves. It reports how far the middle moves between the two z.</td><td>14/14 offline; not yet run on the setup</td></tr>
+<tr><td><code>walkMaxCounts.m</code> (new)</td><td>Walks the mirrors for the most counts (the laser that is on). The near mirror is steered back by line scans, with a 400-step limit.</td><td>26/26 offline; not yet run on the setup</td></tr>
+</table>
+<div class="open">Open: your 18:03 run of <code>alignGreenLine</code> stopped at the question "a jump inside the line (+291%)". That's a false alarm on the dark background: the halo's edge looks like a big jump when the background is only ~4 kcps. Not fixed yet.</div>
+<img src="2026-12-16_img/f7_align_window.png" alt="alignGreenLine window">
+<div class="cap">The new <code>alignGreenLine</code> window, from the offline test (simulated data): the xy scans with the middle found (+), the latest line, the balance per plane, each mirror's steps, and a log in words.</div>
+<img src="2026-12-16_img/f8_greenTwoZ_window.png" alt="greenTwoZScan window">
+<div class="cap">The new <code>greenTwoZScan</code> window, from the offline test (simulated data): one row per z, with the xy scan, the x line and the y line.</div>
+
+<h3>1.4 STED mirrors</h3>
+<p>Connected in the mirror GUI at 18:44. The camera alignment of the STED beam is <code>alignStedBeam</code>; to check it without changing anything, use <code>checkStedAlignment</code>. Today's run is in part 2.</p>
+
+<h2>2. The aligned gold bead in red (STED): step 10</h2>
+<ol class="steps" type="a">
+<li><span class="t">18:44&ndash;18:59. The STED beam aligned on the camera</span> (<code>alignStedBeam</code>, after the STED mirrors were connected at 18:44). The runs at 18:44 and 18:48 ended after the green check. The 18:49 run:
+<ul>
+<li>Green check: the green spot was 1.3 px from the camera centre (limit 2 px).</li>
+<li>8 rounds, alternating sted2 x and y. Each round found both edges (30% below the best), moved sted2 to the middle, and re-centred the spot with sted1.</li>
+<li>The STED light on the camera went from 1.98 to 4.42 &times;10<sup>4</sup> counts/ms (+124%), most of it in rounds 1&ndash;2. The ring around the spot went from lopsided to even (0.97).</li>
+<li>It stopped by itself once the middle stopped moving. A check run at 18:58 (2 rounds) changed the light by less than 1%.</li>
+<li>Green and STED spot centres on the camera: 1.4&ndash;1.5 px apart.</li>
+<li>Mirrors: sted2 [&minus;41154 &minus;13337] &rarr; [&minus;42845 &minus;14852]; sted1 [&minus;87664 &minus;43688] &rarr; [&minus;91709 &minus;44221].</li>
+</ul>
+<img src="2026-12-16_img/r2_camera.png" alt="STED camera alignment">
+<div class="cap">The STED spot on the camera in round 1 and in round 8 (from the tool's own pictures), and the STED light after each round.</div></li>
+
+<li><span class="t">19:00. xy scan in red at the green focus (z 4905.04).</span> STED laser on at 0.08 W, green switched off (as saved in the scan files). Only the edge of the bead shows, peak ~580.</li>
+
+<li><span class="t">19:01. XZ scan:</span> the red focus is at z &asymp; 4906.5, about 1.5 &micro;m above the green focus.</li>
+
+<li><span class="t">19:02&ndash;19:06. At the red focus (z 4906.4&ndash;4906.55):</span> xy, YZ, xy, xy. A clean, round spot, peak 4&nbsp;800 &rarr; 5&nbsp;600 kcps, background ~300. Its middle stays at (3324.19, 734.00) in all three xy scans, within 40 nm. The 19:06 scan repeats 19:04 at the same place and is 15% brighter, with the same saved laser settings.
+<img src="2026-12-16_img/r1_red_scans.png" alt="the gold bead in red">
+<div class="cap">The six red scans of 19:00&ndash;19:06, each with its own colour scale.</div></li>
+</ol>
+
+<h3>The red spot, measured</h3>
+<table>
+<tr><th></th><th>red, 19:06</th><th>green, 17:24</th><th>green, 18:33 (last green)</th></tr>
+<tr><td>middle x, y (&micro;m)</td><td class="n">3324.18, 734.00</td><td class="n">3324.24, 733.82</td><td class="n">3324.60, 733.58</td></tr>
+<tr><td>z of the xy scan (&micro;m)</td><td class="n">4906.55</td><td class="n">4905.16</td><td class="n">4905.04</td></tr>
+<tr><td>width at half height, x / y (&micro;m)</td><td class="n">0.78 / 0.66</td><td class="n">0.74 / 0.87</td><td class="n">0.74 / 0.91</td></tr>
+<tr><td>peak / scan median (kcps)</td><td class="n">5&nbsp;600 / 370</td><td class="n">4&nbsp;300 / 20</td><td class="n">4&nbsp;300 / 260</td></tr>
+</table>
+<ul>
+<li><b>Lean along z (red):</b> the middle moves &minus;0.09 &micro;m in x (XZ scan) and &minus;0.21 &micro;m in y (YZ scan) per &micro;m of z.</li>
+<li><b>Red against green in the sample:</b> against the last green scan (18:33), the red spot sits 0.41 &micro;m to &minus;x and 0.42 &micro;m to +y (0.59 &micro;m in all), and 1.5 &micro;m higher in z. On the camera the two centres are only 1.4&ndash;1.5 px apart. The green scan is from 30 minutes earlier; no green mirror was moved in between.</li>
+</ul>
+
+<h2>3. The gold bead in green: the steps</h2>
+<p class="note">Reconstructed from the scans and the mirror log. Peaks and backgrounds are in kcps. The step numbers match the grey bands in the first picture.</p>
+
+<ol class="steps">
+<li><span class="t">11:40&ndash;11:46. Find the bead.</span> First an xy scan at z 4900.2 (a ring). Then YZ, an xy scan at z 4903.3 (a spot, peak ~8&nbsp;000 on a ~1&nbsp;100 background), and XZ. Mirrors at the start: green1 [40 140], green2 [0 0].</li>
+
+<li><span class="t">11:57&ndash;12:35. Small test moves</span> (20&ndash;100 steps) on all four channels, with an xy scan after each. The peak rose from 8&nbsp;100 to 10&nbsp;300, but the background rose with it (800 to 1&nbsp;800).</li>
+
+<li><span class="t">12:37&ndash;14:39. green2 Ch3 and Ch4,</span> with XZ and YZ scans. Ch3 went from +100 to &minus;400, then back to &minus;30; Ch4 from 0 to +100. The focus moved up from z &asymp; 4903.3 to &asymp; 4904.7, and the peak fell from ~10&nbsp;000 to ~3&nbsp;600.</li>
+
+<li><span class="t">14:40&ndash;15:22. The same point at two z.</span> Pairs of xy scans at z 4904.5 and 4905.5, with green1 Ch2 +50 and green2 Ch4 &minus;50 between pairs (Ch2 0 &rarr; 475, Ch4 0 &rarr; &minus;425). The x difference between the two z shrank from 165 to ~30&ndash;50 nm. The y difference jumped from about &minus;180 to &minus;380 nm at Ch4 &minus;150 &rarr; &minus;200, and stayed there.
+<img src="2026-12-16_img/f5_two_z.png" alt="bead position difference between two z">
+<div class="cap">The bead's position at z 4904.5 minus its position at z 4905.5 (0 = the same point at both z), at each Ch2/Ch4 setting.</div></li>
+
+<li><span class="t">15:28&ndash;16:28. Ch2/Ch4, then Ch1 with Ch3.</span> First Ch2 550&ndash;625 and Ch4 &minus;500&hellip;&minus;575. Then green1 Ch1 (40 &rarr; 330) and green2 Ch3 (+220&hellip;&minus;380), with XZ scans, and Ch2 back to 350; the peak ranged 3&nbsp;300&ndash;9&nbsp;000. At 16:26, <code>alignGreenLine</code>'s first real run stopped on the false fault (now fixed).</li>
+
+<li><span class="t">16:30&ndash;16:53. The step that cleaned the image: green1 Ch2 from 350 to 2050</span> (+50&hellip;+200 per move), a YZ scan after each, the stage fixed.
+<ul>
+<li>The background fell from 700 to 22 kcps (about 30&times;).</li>
+<li>The peak went from 5&nbsp;200 to 2&nbsp;200.</li>
+<li>The long, leaning streak in YZ became a compact spot.</li>
+</ul>
+At 16:58, an xy scan at z 4904.9 showed a clean spot on a 4 kcps background: your "much better new scans".
+<img src="2026-12-16_img/f3_ch2_walk.png" alt="Ch2 walk">
+<div class="cap">Left: the peak and the background against green1 Ch2. Right: four of the YZ scans (each with its own colour scale).</div></li>
+
+<li><span class="t">17:00&ndash;17:17. green2 Ch3 sweep, then Ch4.</span> Ch3 went from &minus;180 to &minus;1980 with an XZ scan after each move. The peak rose to <b>4&nbsp;864 at Ch3 &minus;1180</b>, and the background stayed under 110. Ch3 was left at &minus;1980 (2&nbsp;888). Then Ch4 went to &minus;375, +25, &minus;775 and &minus;1175, and back to &minus;575, with YZ scans.
+<img src="2026-12-16_img/f4_ch3_sweep.png" alt="Ch3 sweep">
+<div class="cap">Left: the peak against green2 Ch3. Right: four of the XZ scans, on one colour scale.</div></li>
+
+<li><span class="t">17:18&ndash;18:09. Ch1 and Ch3 together, then fine tuning.</span>
+<ul>
+<li>Both moved &plusmn;200 together. Ch1 530 / Ch3 &minus;1780 gave the brightest spot (3&nbsp;645) with its halo centred. Ch1 130 / Ch3 &minus;2180 gave 1&nbsp;738, with the halo leaning to &minus;x. That fits your idea that the one-sided halo comes from not landing on the pinhole. To test it: one more +200 step should flip the halo to +x.</li>
+<li>17:23&ndash;17:58: Ch2 (250&ndash;2450) and Ch4 (&minus;975&hellip;+225) with YZ scans. Peak mostly 3&nbsp;300&ndash;5&nbsp;700.</li>
+<li>18:03: <code>alignGreenLine</code> run with the focus at z 4905.6. On the line at the focus it asked the false "+291% jump" question.</li>
+</ul>
+<img src="2026-12-16_img/f6_halo.png" alt="halo">
+<div class="cap">The xy scans of 16:58&ndash;17:22, with the colour clipped at 25% of the peak to show the halo. The red arrow shows which way the halo leans.</div></li>
+
+<li><span class="t">18:11&ndash;18:33. Ch4 up, Ch2 down.</span> Ch4 225 &rarr; 825 with xy scans. Then Ch2 450 &rarr; &minus;1550 with YZ scans: the peak rose from 3&nbsp;750 to 5&nbsp;300, and the background from 320 to ~950. Then Ch2 back to &minus;1350, Ch4 to +1025, Ch1/Ch3 together to 330/&minus;1980, Ch1 tried at 230 and 430 with XZ scans, and Ch3 to &minus;2080. <b>Last scan (18:33):</b> xy at z 4905.04, peak 4&nbsp;319, background 256. <b>Mirrors at the end:</b> green1 [330 &minus;1350], green2 [&minus;2080 1025].</li>
+</ol>
+
+<img src="2026-12-16_img/f2_before_after.png" alt="before and after">
+<div class="cap">Before and after. Left: 12:34, a bright spot on a ~1&nbsp;800 kcps background with dark and bright patches around it. Middle: 17:24, a clean spot on a 20 kcps background. Right: an x line through each peak, scaled to its peak. In the morning the spot sat on a pedestal of 15&ndash;20% of its peak; by 17:24 the pedestal was gone.</div>
+
+<div class="key"><b>What the scans show about green1 Ch2</b> (the other mirrors also differed between these scans). High Ch2 (1&nbsp;850&ndash;2&nbsp;050) gives the cleanest image (background under 30 kcps) but a dimmer bead (2&nbsp;000&ndash;4&nbsp;500). Low Ch2 (350, or &minus;1&nbsp;550) gives a brighter bead (5&nbsp;000&ndash;5&nbsp;300) on a higher background (700&ndash;1&nbsp;000).</div>
+
+<h2>4. Next</h2>
+<ul>
+<li>Bring the green and red spots together in the sample: now 0.6 &micro;m apart sideways and 1.5 &micro;m apart in z.</li>
+<li>Fix <code>alignGreenLine</code>'s jump check and its YZ reading for the dark background.</li>
+<li>Try <code>greenTwoZScan</code> on the setup at your two z points.</li>
+<li>Pinhole test: one more Ch1/Ch3 +200 step. Or, if the pinhole or fiber has x/y screws, peak the counts with those.</li>
+<li>Commit the green code to <code>sted</code> when you are happy with it on the setup.</li>
+</ul>
+
+</body>
+</html>

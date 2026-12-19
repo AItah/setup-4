@@ -11,18 +11,30 @@ function StedAlignApp
 %      colour bar (relative), and you give the axis ranges once.
 %   2. Check each scan's type (xz/yz/xy) and wavelength in the table.
 %      Untick scans you do not want to use.
-%   3. Click a GOOD scan (clear hourglass, bead in the middle) and press
-%      "Fit reference". This fits the beam size, detection size, aberrations
-%      and the bead once (a few minutes). The result is kept for all scans.
-%   4. Press "Check scans". Every ticked xz/yz scan is fitted with the
-%      reference, letting only the misalignments change:
-%         beam offset      (illumination off-centre in the back aperture)
-%         detection offset (detection mode / fibre coupling off-centre)
-%         spherical aberration (and coma, if ticked)
-%      About a minute per scan.
-%   5. "Results": how well each scan is explained, what is misaligned, and
-%      the recommended mirror moves. "Fit" tab: your scan, the fitted model,
-%      what is left over, and the model with the beam centred.
+%   3. Press "Check scans". Fit mode "Full (crescent fit)" (default): every
+%      ticked xz/yz scan is fitted with EVERYTHING free (beam and detection
+%      size, flat parts, spherical aberration, coma if ticked, beam and
+%      detection offsets, bead), started from the parameters of earlier
+%      whole-scan fits (built in, plus your reference and your last fitted
+%      scan). A few minutes per scan.
+%      "Full fit of selected scan" adds a wide search over strong/weak
+%      aberration and offsets for a scan that the seeded fit gets wrong.
+%   4. Optional: "Fit reference" on a good scan, and fit mode "Quick": only
+%      the misalignments change from the reference (about a minute per
+%      scan, less exact).
+%   5. "Results": WHAT TO DO is in the bold box at the top; below it, how
+%      well each scan is explained and the moves in detail. "Fit" tab:
+%      your scan, the fitted model, what is left over, and the model after
+%      the move. "Expected" tab: the scan you should get after 1/4, 1/2,
+%      3/4 and all of the suggested move (the fitted model with only the
+%      beam moved), one row per axis, with the bead's asymmetry and counts.
+%
+%   TARGET (16 Dec 2026): a straight, symmetric bead with the fibre left
+%   as it is, using M1/M2 only. A scan fixes the beam and the detection
+%   (fibre) offsets only together, and cannot tell which one is the beam.
+%   The bead is straight when the beam's reflection retraces the fibre
+%   mode (beam offset = -detection offset); the move that needs is the
+%   same whichever fitted offset is really the beam. Counts are a guard.
 %   6. "Calibrate": the mirror channel table (which way a + step of each
 %      channel moves the bead in an xy scan), and a before/after pair
 %      around a translate move: the app then knows the steps exactly.
@@ -78,8 +90,8 @@ fig = uifigure('Name','STED alignment analyser','Position',[60 60 1400 840]);
 g = uigridlayout(fig,[1 2]);
 g.ColumnWidth = {400,'1x'};
 
-L = uigridlayout(g,[9 1]);
-L.RowHeight = {34,34,'1x',250,60,34,34,34,34};
+L = uigridlayout(g,[10 1]);
+L.RowHeight = {34,34,'1x',274,60,34,34,34,34,34};
 L.Padding = [6 6 6 6];
 
 uibutton(L,'Text','Load scans...','ButtonPushedFcn',@onLoad);
@@ -97,7 +109,7 @@ tbl = uitable(L,'ColumnName',{'Scan','Type','λ (nm)','Use','Fit'}, ...
     'CellSelectionCallback',@onTableSelect);
 
 pnl = uipanel(L,'Title','Setup (edit to match yours)');
-pg = uigridlayout(pnl,[10 2]); pg.RowHeight = repmat({21},1,10); pg.ColumnWidth = {'1x',90};
+pg = uigridlayout(pnl,[11 2]); pg.RowHeight = repmat({21},1,11); pg.ColumnWidth = {'1x',90};
 pg.RowSpacing = 3;
 fld = struct();
 fld.NA    = addNum(pg,'Objective NA',1.4);
@@ -107,16 +119,19 @@ fld.M     = addNum(pg,'Magnification galvo plane → back aperture',4);
 fld.L12   = addNum(pg,'Distance M1 → M2 (mm)',150);
 fld.shift100 = addNum(pg,'Bead xy shift per 100 M1 steps (µm, 0 = unknown)',0);
 fld.sat   = addNum(pg,'SPCM saturation warning (kcps)',2000);
-fld.target= addNum(pg,'Max acceptable offset (fraction of aperture)',0.05);
+fld.target= addNum(pg,'Smallest move to suggest (fraction of aperture)',0.05);
 uilabel(pg,'Text','Also fit coma (test for tilted optics)');
 cbComa = uicheckbox(pg,'Text','','Value',false);
-uilabel(pg,'Text','Fit effort (function evaluations per scan)');
-fld.effort = uieditfield(pg,'numeric','Value',400,'Limits',[50 5000],'RoundFractionalValues','on');
+uilabel(pg,'Text','Fit mode for "Check scans"');
+ddMode = uidropdown(pg,'Items',{'Full (crescent fit)','Quick (needs reference)'},'Value','Full (crescent fit)');
+uilabel(pg,'Text','Optimiser steps per start');
+fld.effort = uieditfield(pg,'numeric','Value',800,'Limits',[50 5000],'RoundFractionalValues','on');
 
 lblRef = uilabel(L,'Text','No reference yet: select a good scan and press "Fit reference".', ...
     'WordWrap','on','FontSize',11);
 uibutton(L,'Text','Fit reference (selected scan)','ButtonPushedFcn',@onFitRef);
 uibutton(L,'Text','Check scans','FontWeight','bold','ButtonPushedFcn',@onCheck);
+uibutton(L,'Text','Full fit of selected scan (slow, everything free)','ButtonPushedFcn',@onFullFit);
 uibutton(L,'Text','Show fit of selected scan (Fit tab)','ButtonPushedFcn',@onShowFit);
 uibutton(L,'Text','Save report...','ButtonPushedFcn',@onExport);
 
@@ -124,13 +139,17 @@ T = uitabgroup(g);
 tScan = uitab(T,'Title','Scan');
 tRes  = uitab(T,'Title','Results');
 tFit  = uitab(T,'Title','Fit');
+tExp  = uitab(T,'Title','Expected');
 tCal  = uitab(T,'Title','Calibrate');
 
 gs = uigridlayout(tScan,[2 1]); gs.RowHeight = {'1x',60};
 axScan = uiaxes(gs);
 lblScan = uilabel(gs,'Text','Load scans, then click a row in the table.','WordWrap','on');
 
-gr = uigridlayout(tRes,[1 1]);
+gr = uigridlayout(tRes,[2 1]); gr.RowHeight = {60,'1x'};
+lblAct = uilabel(gr,'Text','WHAT TO DO: load scans, fit a reference, then press "Check scans".', ...
+    'FontWeight','bold','FontSize',15,'WordWrap','on','VerticalAlignment','top', ...
+    'BackgroundColor',[1 0.93 0.6]);
 txtRes = uitextarea(gr,'Editable','off','FontName','Consolas','FontSize',12);
 
 gp = uigridlayout(tFit,[2 4]); gp.RowHeight = {'1x',60};
@@ -138,6 +157,21 @@ axF = gobjects(1,4);
 for ic = 1:4, axF(ic) = uiaxes(gp); end
 lblFit = uilabel(gp,'Text','Fit a scan, select it, then press "Show fit".','WordWrap','on');
 lblFit.Layout.Column = [1 4];
+
+% Expected: one row per axis (X from the latest xz scan, Y from the latest
+% yz scan): your scan, the model now, then the model after 1/4, 1/2, 3/4
+% and all of the suggested move.
+ge = uigridlayout(tExp,[3 6]); ge.RowHeight = {'1x','1x',70};
+ge.ColumnSpacing = 4; ge.RowSpacing = 4;
+axE = gobjects(2,6);
+for ir = 1:2
+    for ic = 1:6
+        axE(ir,ic) = uiaxes(ge); axE(ir,ic).Layout.Row = ir; axE(ir,ic).Layout.Column = ic;
+    end
+end
+lblExp = uilabel(ge,'Text','Press "Check scans": the expected scans along the suggested move appear here.', ...
+    'WordWrap','on','VerticalAlignment','top');
+lblExp.Layout.Row = 3; lblExp.Layout.Column = [1 6];
 
 gc = uigridlayout(tCal,[9 2]); gc.ColumnWidth = {300,'1x'};
 gc.RowHeight = {24,130,30,30,30,30,30,30,'1x'};
@@ -284,7 +318,10 @@ lblCal = uilabel(gc,'Text','No calibration yet.','WordWrap','on');
 
     function onCheck(~,~)
         if isempty(S.scans), uialert(fig,'Load scans first.','Nothing to check'); return; end
-        if isempty(S.ref), uialert(fig,'Fit a reference first (select a good scan, press "Fit reference").','No reference'); return; end
+        if startsWith(ddMode.Value,'Quick') && isempty(S.ref)
+            uialert(fig,['Quick mode needs a reference (select a good scan, press "Fit reference"), ' ...
+                'or switch the fit mode to Full.'],'No reference'); return;
+        end
         checkScans(find([S.scans.use]));
     end
 
@@ -300,21 +337,89 @@ lblCal = uilabel(gc,'Text','No calibration yet.','WordWrap','on');
             d.Message = sprintf('%s  (%d of %d)',S.scans(k).name,n,numel(idx));
             d.Value = (n-1)/numel(idx);
             S.scans(k).res = analyseScan(S.scans(k),prm);
-            if ~strcmp(S.scans(k).type,'xy')
-                if isempty(S.scans(k).fit) || ~isfield(S.scans(k).fit,'refFrom') || ...
-                        ~strcmp(S.scans(k).fit.refFrom,S.ref.from)
-                    D = prepScan(S.scans(k));
-                    [Pm,c] = fitScan(D,S.scans(k).lambda/1000,prm,S.ref,cbComa.Value,round(fld.effort.Value),d);
-                    S.scans(k).fit = struct('P',Pm,'cost',c,'refFrom',S.ref.from);
-                end
-            end
+            if ~strcmp(S.scans(k).type,'xy'), fitOne(k,prm,d); end
             refreshTable(false);
         end
         close(d);
+        refreshResults(prm);
         S.busy = wasBusy;
+        T.SelectedTab = tRes;
+    end
+
+    function refreshResults(prm)
+        % Results text, the bold WHAT TO DO box, and the Expected tab.
         S.lastSummary = summarise(prm);
         txtRes.Value = S.lastSummary.text;
-        T.SelectedTab = tRes;
+        acts = S.lastSummary.actions;
+        lblAct.Text = strjoin([{'WHAT TO DO:'}, acts],newline);
+        w = max(lblAct.Position(3), fig.Position(3) - 440);      % box width (px)
+        cpl = max(50,floor(w/7.8));                              % characters per line (15 pt bold)
+        nl = 1 + sum(max(1,ceil(cellfun(@numel,acts)/cpl)));     % lines, with wrapping
+        gr.RowHeight = {19*nl + 14,'1x'};
+        updateExpected(prm);
+    end
+
+    function onFullFit(~,~)
+        % Everything free for one scan: beam and detection size, flat parts,
+        % spherical aberration (and coma if ticked), offsets, bead. Many
+        % starting points. Slow (several minutes) but the best match.
+        if isempty(S.sel) || S.sel > numel(S.scans)
+            uialert(fig,'Click an xz or yz scan in the table first.','No scan selected'); return;
+        end
+        s = S.scans(S.sel);
+        if strcmp(s.type,'xy'), uialert(fig,'Full fit works on xz or yz scans.','xy scan'); return; end
+        prm = getPrm();
+        d = uiprogressdlg(fig,'Title','Full fit','Message','Trying starting points...','Cancelable','on');
+        D = prepScan(s);
+        wasBusy = S.busy; S.busy = true;
+        try
+            [Pm,c] = fitFull(D,s.lambda/1000,prm,seedsFromApp(S.sel,D),cbComa.Value,round(fld.effort.Value),d);
+        catch err
+            S.busy = wasBusy; close(d); uialert(fig,err.message,'Fit failed'); return;
+        end
+        S.busy = wasBusy; close(d);
+        if isempty(Pm), return; end
+        S.scans(S.sel).fit = struct('P',Pm,'cost',c,'key',['thorough|' fitKey(prm)],'zb',D.zb,'mode','full fit (thorough)');
+        S.scans(S.sel).res = analyseScan(s,prm);
+        refreshTable(false);
+        refreshResults(prm);
+        showFit(S.sel);
+    end
+
+    function k = fitKey(prm)
+        k = sprintf('%.4f|%d|%d',prm.nImm,cbComa.Value,round(fld.effort.Value));
+    end
+
+    function fitOne(k,prm,d)
+        % fit scan k in the chosen mode, unless it is already fitted that way
+        isFull = startsWith(ddMode.Value,'Full');
+        if isFull, key = ['seeded|' fitKey(prm)];
+        else, key = ['quick|' fitKey(prm) '|' S.ref.from]; end
+        f0 = S.scans(k).fit;
+        if ~isempty(f0) && isfield(f0,'key') && (strcmp(f0.key,key) || startsWith(f0.key,'thorough|')), return; end
+        D = prepScan(S.scans(k)); lam = S.scans(k).lambda/1000;
+        msg = ''; if ~isempty(d), msg = d.Message; end
+        if isFull
+            [Pm,c] = fitSeeded(D,lam,prm,seedsFromApp(k,D),cbComa.Value,round(fld.effort.Value),d,msg);
+            mode = 'full (crescent fit)';
+        else
+            [Pm,c] = fitScan(D,lam,prm,S.ref,cbComa.Value,round(fld.effort.Value),d);
+            mode = 'quick';
+        end
+        S.scans(k).fit = struct('P',Pm,'cost',c,'key',key,'zb',D.zb,'mode',mode);
+    end
+
+    function sd = seedsFromApp(k,D) %#ok<INUSD>
+        % extra starting points: the reference, and the most recent other
+        % fitted scan of the same type (setups drift slowly)
+        sd = {};
+        if ~isempty(S.ref), sd{end+1} = S.ref; end
+        for i = numel(S.scans):-1:1
+            f = S.scans(i).fit;
+            if i ~= k && ~isempty(f) && isfield(f,'zb') && strcmp(S.scans(i).type,S.scans(k).type)
+                Q = f.P; Q.zOff = f.P.z0 - f.zb; sd{end+1} = Q; break; %#ok<AGROW>
+            end
+        end
     end
 
     function onShowFit(~,~)
@@ -339,7 +444,7 @@ lblCal = uilabel(gc,'Text','No calibration yet.','WordWrap','on');
         names = {S.scans.name};
         kb = find(strcmp(names,ddBefore.Value),1); ka = find(strcmp(names,ddAfter.Value),1);
         if isempty(kb) || isempty(ka), lblCal.Text = 'Pick both scans.'; return; end
-        if isempty(S.ref), lblCal.Text = 'Fit a reference first.'; return; end
+        if startsWith(ddMode.Value,'Quick') && isempty(S.ref), lblCal.Text = 'Quick mode needs a reference (or use Full mode).'; return; end
         ax = ddAxis.Value; n = edSteps.Value;
         want = [ax 'z'];
         if ~strcmp(S.scans(kb).type,want) || ~strcmp(S.scans(ka).type,want)
@@ -348,11 +453,7 @@ lblCal = uilabel(gc,'Text','No calibration yet.','WordWrap','on');
         if n == 0, lblCal.Text = 'Steps must not be 0.'; return; end
         d = uiprogressdlg(fig,'Title','Calibrating','Message','Fitting both scans...','Cancelable','on');
         for k = [kb ka]
-            if isempty(S.scans(k).fit) || ~isfield(S.scans(k).fit,'refFrom')
-                D = prepScan(S.scans(k));
-                [Pm,c] = fitScan(D,S.scans(k).lambda/1000,prm,S.ref,cbComa.Value,round(fld.effort.Value),d);
-                S.scans(k).fit = struct('P',Pm,'cost',c,'refFrom',S.ref.from);
-            end
+            if isempty(S.scans(k).fit), fitOne(k,prm,d); end
         end
         close(d); refreshTable(false);
         du = S.scans(ka).fit.P.ui - S.scans(kb).fit.P.ui;
@@ -363,7 +464,7 @@ lblCal = uilabel(gc,'Text','No calibration yet.','WordWrap','on');
         lblCal.Text = sprintf(['Axis %s: Ch%d %+g steps (with the M2 channel bringing the bead back) changed the beam ' ...
             'offset by %+.3f → %+.4f of the aperture radius per step. This %s the direction predicted from the ' ...
             'channel table. Saved; the Results now use it.'],ax,c1,n,du,du/n,agree);
-        if ~isempty(S.lastSummary), S.lastSummary = summarise(prm); txtRes.Value = S.lastSummary.text; end
+        if ~isempty(S.lastSummary), refreshResults(prm); end
     end
 
 %% ======================================================================
@@ -415,18 +516,90 @@ lblCal = uilabel(gc,'Text','No calibration yet.','WordWrap','on');
         s = S.scans(k); P = s.fit.P;
         D = prepScan(s); lam = s.lambda/1000; prm = getPrm();
         [c,co,Mfit] = fitCost(P,D,lam,prm);
-        P0 = P; P0.ui = 0;
+        P0 = P; P0.ui = -P.ud;               % after the suggested move (straight bead)
         M0 = beadModel(P0,D.a,D.z,lam,prm); M0 = co(1)*M0 + co(2);
         lims = [min(D.V(:)) max(D.V(:))];
         plotScan(axF(1),D.a,D.z,D.V,s.type,s.absolute,'your scan');
         plotScan(axF(2),D.a,D.z,Mfit,s.type,s.absolute,sprintf('model (%.0f%% explained)',100*(1-c)));
         plotScan(axF(3),D.a,D.z,D.V - Mfit,s.type,s.absolute,'left over (scan − model)');
-        plotScan(axF(4),D.a,D.z,M0,s.type,s.absolute,'model with the beam centred');
-        for i = [1 2 4], caxis(axF(i),lims); end %#ok<CAXIS>
+        plotScan(axF(4),D.a,D.z,M0,s.type,s.absolute,'model after the move (straight bead)');
+        for i = [1 2], caxis(axF(i),lims); end %#ok<CAXIS>   % panel 4 has its own scale (it can be much brighter)
         lblFit.Text = sprintf(['%s: beam offset %+.2f, detection offset %+.2f, spherical %.2f rad, coma %+.2f rad, ' ...
             'beam %.2f / detection %.2f (+%.2f flat) of the aperture, bead patch %.2f µm.'], ...
             s.name, P.ui, P.ud, P.sph, P.coma, P.fill, P.dfill, P.pd, P.rho);
         T.SelectedTab = tFit;
+    end
+
+    function updateExpected(prm)
+        % Expected tab. Per axis: your scan, the model now, and the model
+        % after 1/4, 1/2, 3/4 and all of the suggested move. Only the beam
+        % offset changes (a translate move shifts the beam across the back
+        % aperture and leaves the focus where it is), so these are what the
+        % fit predicts you will see when you rescan the same bead. All six
+        % pictures of a row share one colour scale, so brighter is brighter.
+        fr = [0.25 0.5 0.75 1]; frTxt = {'1/4','1/2','3/4','all'};
+        lt = S.lastSummary.latest; mvs = S.lastSummary.moves;
+        notes = {}; used = false(1,2);
+        for er = 1:2
+            ax = 'xy'; ax = ax(er);
+            for ec = 1:6
+                cla(axE(er,ec)); colorbar(axE(er,ec),'off'); title(axE(er,ec),'');
+                xlabel(axE(er,ec),''); ylabel(axE(er,ec),''); axE(er,ec).FontSize = 9;
+                axE(er,ec).Visible = 'off';           % shown again below when it gets a picture
+            end
+            kk = lt.([ax 'z']);
+            if isempty(kk)
+                notes{end+1} = sprintf('%s: no fitted %sz scan.',upper(ax),ax); %#ok<AGROW>
+                continue;
+            end
+            used(er) = true;
+            s = S.scans(kk); P = s.fit.P; lam = s.lambda/1000;
+            D = prepScan(s);
+            [c,co,Mfit] = fitCost(P,D,lam,prm);
+            pk0 = max(Mfit(:));
+            imgs = {D.V, Mfit};
+            ttl = {{sprintf('%s: your scan',upper(ax)), sprintf('asym %.2f',beadAsym(D.V,D.a))}, ...
+                {'model now', sprintf('asym %.2f, 100%%',beadAsym(Mfit,D.a))}};
+            mv = mvs.(ax);
+            if 1 - c < 0.8
+                notes{end+1} = sprintf('%s: the fit is poor (%.0f%%), so no prediction. Rescan first.',upper(ax),100*(1-c)); %#ok<AGROW>
+            elseif isempty(mv)
+                notes{end+1} = sprintf('%s: no move: the bead is already as straight as M1/M2 can make it.',upper(ax)); %#ok<AGROW>
+            else
+                for j = 1:numel(fr)
+                    Pj = P; Pj.ui = P.ui + fr(j)*mv.du;
+                    Mj = co(1)*beadModel(Pj,D.a,D.z,lam,prm) + co(2);
+                    imgs{end+1} = Mj; %#ok<AGROW>
+                    if isfinite(mv.n1)
+                        st = sprintf('Ch%d %s%d',mv.c1,sgn(mv.sg1),round(abs(fr(j)*mv.n1)));
+                    else
+                        st = sprintf('%s of the move',frTxt{j});
+                    end
+                    ttl{end+1} = {st, sprintf('asym %.2f, %.0f%%',beadAsym(Mj,D.a),100*max(Mj(:))/pk0)}; %#ok<AGROW>
+                end
+                notes{end+1} = sprintf('%s: %s',upper(ax),mv.action); %#ok<AGROW>
+            end
+            lims = [min(cellfun(@(m) min(m(:)),imgs)) max(cellfun(@(m) max(m(:)),imgs))];
+            for ec = 1:numel(imgs)
+                axE(er,ec).Visible = 'on';
+                plotScan(axE(er,ec),D.a,D.z,imgs{ec},s.type,s.absolute,ttl{ec});
+                if diff(lims) > 0, caxis(axE(er,ec),lims); end %#ok<CAXIS>
+                colorbar(axE(er,ec),'off');           % same size for all; the range is in the note
+            end
+            unit = 'kcps'; if ~s.absolute, unit = '(relative)'; end
+            notes{end+1} = sprintf('%s row colour scale: %.0f (dark blue) to %.0f %s (yellow), the same in all six pictures.', ...
+                upper(ax),lims(1),lims(2),unit); %#ok<AGROW>
+        end
+        notes{end+1} = ['Each picture is the fitted model with only the beam moved (M2 brings the bead back, so the focus ' ...
+            'stays; the fibre is not touched). asym = mirror asymmetry of the bead (0 = symmetric); % = peak counts ' ...
+            'of the model now. Rescan after each part: if your scan moves away from these pictures, reverse both channels.'];
+        lblExp.Text = strjoin(notes,newline);
+        % an axis without a fitted scan gives its room to the other one;
+        % the note row is as tall as its text
+        rh = {'1x','1x'}; if any(used), rh(~used) = {0}; end
+        cpl = max(60,floor((fig.Position(3) - 440)/6.8));
+        nl = sum(max(1,ceil(cellfun(@numel,notes)/cpl)));
+        ge.RowHeight = [rh, {17*nl + 10}];
     end
 
     function plotScan(ax,a,b,I,typ,absolute,ttl)
@@ -447,8 +620,11 @@ lblCal = uilabel(gc,'Text','No calibration yet.','WordWrap','on');
     function sm = summarise(prm)
         t = {};
         t{end+1} = 'STED alignment check (whole-scan model fit)';
-        t{end+1} = sprintf('Reference: %s, %.0f%% explained. Beam %.2f, detection %.2f (+%.2f flat) of the aperture, spherical %.2f rad.', ...
-            S.ref.from, 100*S.ref.explained, S.ref.fill, S.ref.dfill, S.ref.pd, S.ref.sph);
+        t{end+1} = sprintf('Fit mode: %s. Oil index %.3f. Coma %s.',ddMode.Value,prm.nImm,ternary(cbComa.Value,'fitted','not fitted'));
+        if ~isempty(S.ref)
+            t{end+1} = sprintf('Reference: %s, %.0f%% explained. Beam %.2f, detection %.2f (+%.2f flat) of the aperture, spherical %.2f rad.', ...
+                S.ref.from, 100*S.ref.explained, S.ref.fill, S.ref.dfill, S.ref.pd, S.ref.sph);
+        end
         t{end+1} = 'Offsets: fraction of the back-aperture radius, along the scan''s lateral axis (sign = direction on that axis).';
         t{end+1} = 'Mirrors: M1 = farther from the sample, M2 = closer to the sample.';
         t{end+1} = '';
@@ -476,29 +652,62 @@ lblCal = uilabel(gc,'Text','No calibration yet.','WordWrap','on');
         end
         t{end+1} = '';
         t{end+1} = 'Diagnosis and moves (most recent fitted scan of each axis):';
+        acts = {};                                  % the WHAT TO DO lines (bold box)
+        moves = struct('x',[],'y',[]);              % the suggested move per axis (Expected tab)
+        predicted = false;
         for ax = 'xy'
             kk = latest.([ax 'z']);
             if isempty(kk)
-                t{end+1} = sprintf('  %s: no fitted %sz scan.',upper(ax),ax); continue; %#ok<AGROW>
+                t{end+1} = sprintf('  %s: no fitted %sz scan.',upper(ax),ax); %#ok<AGROW>
+                acts{end+1} = sprintf('%s: no fitted %sz scan yet. Load one and press "Check scans".',upper(ax),ax); %#ok<AGROW>
+                continue;
             end
             s = S.scans(kk); P = s.fit.P; ex = 1 - s.fit.cost;
             t{end+1} = sprintf('  %s axis (%s, %.0f%% explained):',upper(ax),s.name,100*ex); %#ok<AGROW>
             if ex < 0.8
                 t{end+1} = '     The model does not explain this scan well. Rescan (bead centred in the scan, no saturation) before moving anything.'; %#ok<AGROW>
+                acts{end+1} = sprintf(['%s: DO NOT MOVE. Rescan first: the model explains only %.0f%% of %s ' ...
+                    '(bead centred in the scan, no saturation).'],upper(ax),100*ex,s.name); %#ok<AGROW>
                 continue;
             end
-            okB = abs(P.ui) <= prm.target; okD = abs(P.ud) <= prm.target;
-            if okB
-                t{end+1} = sprintf('     Beam offset %+.2f: within target. Leave M1/M2 alone on this axis.',P.ui); %#ok<AGROW>
+            % Target: a straight, symmetric bead with the fibre left as it
+            % is (16 Dec 2026). The scan fixes the beam and the detection
+            % (fibre) offsets only together: the fit cannot tell which of
+            % the two is the beam. The bead is straight and symmetric when
+            % the beam's reflection retraces the fibre mode, ui = -ud, and
+            % the beam change that needs, -(ui+ud), is the same whichever
+            % fitted offset is really the beam. (Centring "the beam", the
+            % earlier target, depended on that unknown split, and with the
+            % fibre fixed it left the bead leaning.)
+            % That sets the direction. How far: the most symmetric model bead
+            % along it (the end point above is not always the best, e.g. in
+            % full fits that put the beam far off-centre).
+            du = -(P.ui + P.ud);
+            if abs(du) > prm.target, du = bestMove(s,P,du,prm); end
+            if abs(du) <= prm.target
+                t{end+1} = '     The bead is as straight as M1/M2 can make it with the fibre as it is. Leave M1/M2 alone on this axis.'; %#ok<AGROW>
+                acts{end+1} = sprintf('%s: leave M1/M2 alone (the bead is already as straight as M1/M2 can make it).',upper(ax)); %#ok<AGROW>
             else
-                t{end+1} = sprintf('     Beam offset %+.2f of the aperture radius: centre it with a translate move.',P.ui); %#ok<AGROW>
-                t = [t, translateMove(prm,P.ui,ax)]; %#ok<AGROW>
+                pr = predictMove(s,P,P.ui + du,prm);
+                t{end+1} = sprintf(['     Straighten the bead with a translate move (asymmetry %.2f in the scan, %.2f in the model; ' ...
+                    '%.2f expected after the move, counts %.0f%% of now - uncertain: the counts depend on which ' ...
+                    'fitted offset is the beam, which a scan cannot tell).'],pr.asymScan,pr.asymNow,pr.asymEnd,100*pr.ratio); %#ok<AGROW>
+                [tm,mv] = translateMove(prm,du,ax);
+                t = [t, tm]; %#ok<AGROW>
+                if isempty(mv)
+                    acts{end+1} = sprintf('%s: the channel table has no M1/M2 channel for %s (Calibrate tab).',upper(ax),ax); %#ok<AGROW>
+                else
+                    mv.k = kk; mv.pred = pr; moves.(ax) = mv;
+                    gl = sprintf(['Goal: a straight, symmetric bead (asymmetry %.2f now -> %.2f; counts about %.0f%% of ' ...
+                        'now, uncertain).'],pr.asymNow,pr.asymEnd,100*pr.ratio);
+                    if pr.ratio > 2
+                        gl = [gl ' Counts may rise a lot: have the ND filter ready.']; %#ok<AGROW>
+                    end
+                    acts{end+1} = sprintf('%s: %s  %s',upper(ax),mv.action,gl); %#ok<AGROW>
+                    predicted = predicted || ~mv.calibrated;
+                end
             end
-            if ~okD
-                t{end+1} = sprintf(['     Detection offset %+.2f: the detection mode is off-centre. Re-centre the fibre / pinhole ' ...
-                    'coupling with the DETECTION-side mirrors, not M1/M2.'],P.ud); %#ok<AGROW>
-            end
-            if cbComa.Value && abs(P.coma) > 1 && okB
+            if cbComa.Value && abs(P.coma) > 1 && abs(du) <= prm.target
                 t{end+1} = sprintf(['     Coma %+.1f rad with a centred beam: not caused by the beam position. Look for a tilted ' ...
                     'or decentred lens, or a tilted dichroic/window in a converging beam.'],P.coma); %#ok<AGROW>
             end
@@ -507,19 +716,35 @@ lblCal = uilabel(gc,'Text','No calibration yet.','WordWrap','on');
         t{end+1} = 'How to do it:';
         t{end+1} = '  1. Note the bead''s xy position (xy scan). Move the M1 channel as given, then move the M2 channel';
         t{end+1} = '     the given way until the bead is back at the same xy position: that is a pure translate.';
-        t{end+1} = '  2. Rescan the same bead (same axis), press "Check scans". If the beam offset got smaller, continue;';
-        t{end+1} = '     if it grew, use the opposite signs on both channels.';
+        t{end+1} = '  2. Rescan the same bead (same axis), press "Check scans". If the bead got more symmetric (like the';
+        t{end+1} = '     Expected tab), continue; if it got less symmetric, use the opposite signs on both channels.';
         t{end+1} = '  3. Put that before/after pair in the Calibrate tab: from then on the number of steps comes from';
         t{end+1} = '     your own measurement.';
-        t{end+1} = '  4. Do NOT peak the counts with M1/M2. Centre the beam first, then peak the SPCM coupling';
-        t{end+1} = '     with the detection-side mirrors only.';
+        t{end+1} = '  4. Do NOT peak the counts with M1/M2: the target is the bead''s symmetry, the counts are only a';
+        t{end+1} = '     guard. The fibre is left as it is.';
         t{end+1} = '  5. Keep the SPCM below ~1-2 Mcps (ND filter) so peaks are not flattened.';
-        sm.text = t; sm.latest = latest;
+        if ~isempty(moves.x) || ~isempty(moves.y)
+            if predicted
+                acts{end+1} = ['Direction is predicted, not yet confirmed. Then rescan the same bead and press ' ...
+                    '"Check scans": the scan should change like the Expected tab. If it changes the other way, reverse both channels.'];
+            else
+                acts{end+1} = ['Then rescan the same bead and press "Check scans": the scan should change like the ' ...
+                    'Expected tab.'];
+            end
+        end
+        % the actions go first in the report as well
+        iM = find(startsWith(t,'Mirrors:'),1);          % header lines differ with and without a reference
+        t = [t(1:iM), {'', 'WHAT TO DO:'}, strcat({'  '},acts), t(iM+1:end)];
+        sm.text = t; sm.latest = latest; sm.actions = acts; sm.moves = moves;
     end
 
-    function t = translateMove(prm,u,ax)
-        % Which channels to move, which way, and how far, to bring the beam
-        % offset u (fraction of aperture radius, scan axis ax) to zero.
+    function [t,mv] = translateMove(prm,du,ax)
+        % Which channels to move, which way, and how far, to change the beam
+        % offset by du (fraction of aperture radius, scan axis ax).
+        % mv: the same as numbers (empty if the channel table has no M1/M2
+        % channel for ax): c1, c2, sg1, sg2 (signs), n1 (signed M1 steps,
+        % NaN if the step size is unknown), du (change of the offset),
+        % calibrated, action (the one-line instruction).
         %
         % Direction: a translate move (M1 channel, then the M2 channel until
         % the bead is back in the xy scan) changes the fitted beam offset
@@ -528,8 +753,8 @@ lblCal = uilabel(gc,'Text','No calibration yet.','WordWrap','on');
         % there follows the M1 tilt; a beam entering the back aperture off
         % axis reaches the focus tilted the other way; the scan-coordinate
         % sign flips cancel.) A calibration replaces this prediction.
-        du = -u;                                   % wanted change of the offset
         [c1,c2,s1,s2] = axisChannels(ax);
+        mv = [];
         if isempty(c1) || isempty(c2)
             t = {sprintf('     No M1 and M2 channel for axis %s in the channel table (Calibrate tab).',ax)}; return;
         end
@@ -537,16 +762,22 @@ lblCal = uilabel(gc,'Text','No calibration yet.','WordWrap','on');
         calibrated = isnumeric(cal) && ~isempty(cal) && cal ~= 0;
         if calibrated
             n1 = du/cal;                           % signed steps on the M1 channel
+            sg1 = sign(n1);
         else
-            n1 = sign(du)*s1*predictedSteps(prm,abs(u));   % s1 = bead direction of a + step
+            % s1 = bead direction of a + step. The sign is taken apart from
+            % the size: with the step size unknown, predictedSteps is NaN
+            % and sign(NaN) used to print '+' on both channels whatever the
+            % offset's sign (16 Dec 2026).
+            sg1 = sign(du)*s1;
+            n1 = sg1*predictedSteps(prm,abs(du));
         end
-        sg1 = sign(n1);
         beadDir = sg1*s1;                          % xy direction the M1 step moves the bead
         sg2 = -beadDir*s2;                         % M2 must move the bead back
         t = {};
         if calibrated
-            t{end+1} = sprintf(['     MOVE (calibrated): Ch%d (M1) %s%d steps, then Ch%d (M2) %s until the bead is ' ...
-                'back at the same xy position.'],c1,sgn(sg1),round(abs(n1)),c2,sgn(sg2)); %#ok<AGROW>
+            stepTxt = sprintf('%s%d steps',sgn(sg1),round(abs(n1)));
+            t{end+1} = sprintf(['     MOVE (calibrated): Ch%d (M1) %s, then Ch%d (M2) %s until the bead is ' ...
+                'back at the same xy position.'],c1,stepTxt,c2,sgn(sg2)); %#ok<AGROW>
         else
             if isfinite(n1) && n1 ~= 0
                 stepTxt = sprintf('%s%d steps (estimate)',sgn(sg1),round(abs(n1)));
@@ -558,6 +789,9 @@ lblCal = uilabel(gc,'Text','No calibration yet.','WordWrap','on');
             t{end+1} = sprintf(['     (Ch%d %s moves the bead %s%s in xy; Ch%d %s moves it back. The direction is ' ...
                 'predicted, not yet confirmed: check it with the rescan.)'],c1,sgn(sg1),sgn(beadDir),ax,c2,sgn(sg2)); %#ok<AGROW>
         end
+        mv = struct('ax',ax,'c1',c1,'c2',c2,'sg1',sg1,'sg2',sg2,'n1',n1,'du',du, ...
+            'calibrated',calibrated,'action',sprintf(['MOVE Ch%d (M1) %s, then Ch%d (M2) %s until the bead is ' ...
+            'back at the same xy position.'],c1,stepTxt,c2,sgn(sg2)));
     end
 
     function [c1,c2,s1,s2] = axisChannels(ax)
@@ -592,7 +826,7 @@ lblCal = uilabel(gc,'Text','No calibration yet.','WordWrap','on');
     function onChanEdit(~,ev)
         r = ev.Indices(1);
         S.chan(r).plus = ev.NewData;
-        if ~isempty(S.lastSummary), S.lastSummary = summarise(getPrm()); txtRes.Value = S.lastSummary.text; end
+        if ~isempty(S.lastSummary), refreshResults(getPrm()); end
     end
 end   % ===================== end of main app =====================
 
@@ -621,7 +855,24 @@ switch lower(ext)
         s.type = typeFromLabels(ax.XLabel.String, ax.YLabel.String, nm);
         s.a = X(:).'; s.b = Y(:).'; s.I = C;
     case '.mat'
-        D = load(file); fn = fieldnames(D);
+        D = load(file);
+        if isfield(D,'myStruct') && isfield(D.myStruct,'imageScanResult')
+            % AutoSave file of the lab code: mData rows = second axis (z),
+            % columns = first axis; mAxesString = 'xz', 'yz' or 'xy'.
+            r = D.myStruct.imageScanResult;
+            s.I = double(r.mData); s.a = double(r.mFirstAxis(:).'); s.b = double(r.mSecondAxis(:).');
+            typ = lower(strtrim(char(r.mAxesString)));
+            if any(strcmp(typ,{'xz','yz','xy'})), s.type = typ; else, s.type = typeFromLabels('','',nm); end
+            if isfield(D.myStruct,'STEDLaser') && isfield(D.myStruct,'GreenLaser') && ...
+                    isfield(D.myStruct.STEDLaser,'switch') && isfield(D.myStruct.GreenLaser,'switch') && ...
+                    D.myStruct.STEDLaser.switch && ~D.myStruct.GreenLaser.switch
+                s.lambda = 775;
+            end
+            if numel(s.b) > 1 && s.b(2) < s.b(1), s.b = fliplr(s.b); s.I = flipud(s.I); end
+            if numel(s.a) > 1 && s.a(2) < s.a(1), s.a = fliplr(s.a); s.I = fliplr(s.I); end
+            return;
+        end
+        fn = fieldnames(D);
         big = ''; nb = 0;
         for i = 1:numel(fn)
             v = D.(fn{i});
@@ -883,6 +1134,59 @@ for i = 1:numel(Zs)
 end
 end
 
+function du = bestMove(s,P,du0,prm)
+% How far to go: along the move direction du0 (beam offset P.ui -> P.ui +
+% f*du0, f = 0.05 .. 1.5, within the model's limits), the change that gives
+% the most symmetric model bead while keeping at least half of the counts.
+% 0 = no change along du0 makes the bead more symmetric.
+D = prepScan(s); lam = s.lambda/1000;
+[~,co,Mnow] = fitCost(P,D,lam,prm);
+best = beadAsym(Mnow,D.a); pk0 = max(Mnow(:)); fb = 0;
+B = paramBounds();
+for f = 0.05:0.05:1.5
+    u = P.ui + f*du0;
+    if u < B.ui(1) || u > B.ui(2), break; end
+    Q = P; Q.ui = u;
+    M = co(1)*beadModel(Q,D.a,D.z,lam,prm) + co(2);
+    if max(M(:)) < 0.5*pk0, continue; end
+    A = beadAsym(M,D.a);
+    if A < best - 1e-3, best = A; fb = f; end
+end
+du = fb*du0;
+end
+
+function pr = predictMove(s,P,uEnd,prm)
+% What the fitted model predicts when only the beam offset changes from
+% P.ui to uEnd (a translate move): asymmetry of the scan itself, of the
+% model now and after the move, and the peak counts after / now.
+D = prepScan(s); lam = s.lambda/1000;
+[~,co,Mnow] = fitCost(P,D,lam,prm);
+Q = P; Q.ui = uEnd;
+Mend = co(1)*beadModel(Q,D.a,D.z,lam,prm) + co(2);
+pr.asymScan = beadAsym(D.V,D.a);
+pr.asymNow = beadAsym(Mnow,D.a);
+pr.asymEnd = beadAsym(Mend,D.a);
+pr.ratio = max(Mend(:))/max(max(Mnow(:)),eps);
+end
+
+function A = beadAsym(M,a)
+% Mirror asymmetry of an xz/yz bead pattern about its own vertical axis:
+% the surface band (each row's median) is subtracted, the pattern is
+% folded about the axis that matches best (searched within 0.5 um of the
+% strongest point), A = sum (left - right)^2 / sum (left^2 + right^2).
+% 0 = perfectly symmetric, 1 = nothing in common.
+R = M - median(M,2);
+[~,ix] = max(abs(R(:))); [~,ia] = ind2sub(size(R),ix);
+A = NaN;
+for c = a(ia) + (-0.5:0.025:0.5)
+    h = min(c - a(1), a(end) - c); if h < 0.6, continue; end
+    d = linspace(0,h,50);
+    Lf = interp1(a,R.',c - d).'; Rt = interp1(a,R.',c + d).';
+    Ac = sum((Lf - Rt).^2,'all')/max(sum(Lf.^2 + Rt.^2,'all'),eps);
+    if isnan(A) || Ac < A, A = Ac; end
+end
+end
+
 function P = defaultParams()
 P = struct('fill',0.23,'dfill',0.6,'pi',0,'pd',0.1,'sph',0.6,'coma',0, ...
     'rho',0.35,'mabs',1.0,'mph',1.7,'ui',0,'ud',0,'z0',0,'a0',0,'flip',-1);
@@ -991,6 +1295,124 @@ if useComa, free{end+1} = 'coma'; end
 for j = 1:2
     if ~isempty(d), d.Value = 0.3 + 0.35*(j-1); end
     [Pj,cj] = fitFree(starts{o(j)},free,D,lam,prm,900,d,sprintf('Fitting reference, start %d of 2',j));
+    if cj < cbest, Pbest = Pj; cbest = cj; end
+    if ~isempty(d) && d.CancelRequested, break; end
+end
+end
+
+function [Pbest,cbest] = fitFull(D,lam,prm,base,useComa,maxfev,d)
+% Full fit of one scan with every model parameter free, from many starting
+% points (strong and weak spherical aberration, beam off-centre both ways,
+% two beam sizes). This is how the crescent fits were made.
+% base: cell of extra seeds (reference, last fit), may be empty
+starts = seedStarts(D,base,useComa);
+if isempty(base), base = defaultParams(); flips = [-1 1]; zOff = 0;
+else, base = base{1}; flips = base.flip; zOff = 0; if isfield(base,'zOff'), zOff = base.zOff; end
+end
+P = mergeParams(defaultParams(),base); P.a0 = D.ab; P.coma = 0;
+for flip = flips
+    for sph = [-3 -1.5 0.6 1.5 3]
+        for ui = [-0.3 -0.15 0 0.15 0.3]
+            for ud = unique([0 ui])
+                for fl = [P.fill 0.4]
+                    for dz = [-1 0 1]
+                        Q = P; Q.flip = flip; Q.sph = sph; Q.ui = ui; Q.ud = ud; Q.fill = fl;
+                        Q.z0 = D.zb + zOff + dz;
+                        starts{end+1} = Q; %#ok<AGROW>
+                    end
+                end
+            end
+        end
+    end
+end
+cs = zeros(1,numel(starts));
+for i = 1:numel(starts)
+    if ~isempty(d)
+        if d.CancelRequested, Pbest = []; cbest = Inf; return; end
+        d.Value = 0.3*i/numel(starts);
+        d.Message = sprintf('Trying starting points (%d of %d)...',i,numel(starts));
+    end
+    cs(i) = fitCost(starts{i},D,lam,prm);
+end
+[~,o] = sort(cs);
+free = {'fill','dfill','pd','sph','ui','ud','rho','mabs','mph','z0','a0'};
+if useComa, free{end+1} = 'coma'; end
+Pbest = []; cbest = Inf;
+for j = 1:2
+    if ~isempty(d), d.Value = 0.3 + 0.35*(j-1); end
+    [Pj,cj] = fitFree(starts{o(j)},free,D,lam,prm,maxfev,d,sprintf('Full fit, start %d of 2',j));
+    if cj < cbest, Pbest = Pj; cbest = cj; end
+    if ~isempty(d) && d.CancelRequested, break; end
+end
+end
+
+function S = seedParams()
+% Starting points from the whole-scan ("crescent") fits of setup-4 scans
+% (oil 1.518, 532 nm). zOff = bead focus position minus the band peak.
+L = { ...
+ % fill   dfill   pd     sph     coma    rho     mabs    mph     ui       ud      zOff   from
+ {0.2300, 0.5881, 0.1407, 0.6171, 0,      0.3565, 1.0064, 1.6832,  0,      0.007,  1.11, '20261201_113550'}
+ {0.1591, 0.5786, 0.0809, 1.2083, 0,      0.5123, 0.8899, 1.9089, -0.1816, 0.0041, 1.81, '20261201_113956 (spherical)'}
+ {0.1535, 0.5881, 0.1607, 1.0626, -1.534, 0.4642, 0.7954, 1.9797, -0.1866, 0.0024, 1.63, '20261201_113956 (coma)'}
+ {0.2645, 0.2698, 0.0001, 1.8147, 0,      0.4465, 0.9230, 1.7833, -0.1264, 0.0053, 2.67, '20261117_105030 (spherical)'}
+ {0.2156, 0.5881, 0.0004, 0.3788, -3.506, 0.4351, 0.7535, 1.6502, -0.0032,-0.2392, 0.40, '20261117_105030 (coma)'}};
+S = {};
+for i = 1:numel(L)
+    v = L{i}; P = defaultParams();
+    P.fill = v{1}; P.dfill = v{2}; P.pd = v{3}; P.sph = v{4}; P.coma = v{5}; P.rho = v{6};
+    P.mabs = v{7}; P.mph = v{8}; P.ui = v{9}; P.ud = v{10}; P.zOff = v{11}; P.flip = -1; P.from = v{12};
+    S{end+1} = P; %#ok<AGROW>
+end
+end
+
+function P = mergeParams(P,Q)
+% copy the model fields of Q into P
+fn = fieldnames(defaultParams());
+for i = 1:numel(fn), if isfield(Q,fn{i}), P.(fn{i}) = Q.(fn{i}); end, end
+if isfield(Q,'zOff'), P.zOff = Q.zOff; end
+end
+
+function [starts,tag] = seedStarts(D,extra,useComa)
+% seeds (built in + extra), each also mirrored (scan leaning the other
+% way), placed on this scan's band and bead, three focus offsets each
+sd = [seedParams(), extra];
+starts = {}; tag = [];
+for i = 1:numel(sd)
+    P = mergeParams(defaultParams(),sd{i});
+    if ~isfield(P,'zOff'), P.zOff = 0; end
+    if ~useComa, P.coma = 0; end
+    vars = {P};
+    if P.ui ~= 0 || P.ud ~= 0 || P.coma ~= 0
+        M = P; M.ui = -P.ui; M.ud = -P.ud; M.coma = -P.coma; vars{2} = M;
+    end
+    for v = 1:numel(vars)
+        for dz = [-0.5 0 0.5]
+            Q = vars{v}; Q.z0 = D.zb + Q.zOff + dz; Q.a0 = D.ab;
+            starts{end+1} = rmfield(Q,'zOff'); tag(end+1) = 10*i + v; %#ok<AGROW>
+        end
+    end
+end
+end
+
+function [Pbest,cbest] = fitSeeded(D,lam,prm,extra,useComa,maxfev,d,msg)
+% The crescent fit, started from earlier fits: every model parameter free.
+[starts,tag] = seedStarts(D,extra,useComa);
+cs = zeros(1,numel(starts));
+for i = 1:numel(starts)
+    if ~isempty(d)
+        if d.CancelRequested, Pbest = starts{1}; cbest = Inf; return; end
+        d.Message = sprintf('%s: starting points %d of %d',msg,i,numel(starts));
+    end
+    cs(i) = fitCost(starts{i},D,lam,prm);
+end
+[~,o] = sort(cs);
+pick = o(1); j = find(tag(o) ~= tag(o(1)),1);          % second start from a different seed
+if ~isempty(j), pick(2) = o(j); end
+free = {'fill','dfill','pd','sph','ui','ud','rho','mabs','mph','z0','a0'};
+if useComa, free{end+1} = 'coma'; end
+Pbest = starts{o(1)}; cbest = cs(o(1));
+for j = 1:numel(pick)
+    [Pj,cj] = fitFree(starts{pick(j)},free,D,lam,prm,maxfev,d,sprintf('%s: fit %d of %d',msg,j,numel(pick)));
     if cj < cbest, Pbest = Pj; cbest = cj; end
     if ~isempty(d) && d.CancelRequested, break; end
 end

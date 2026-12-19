@@ -17,6 +17,16 @@ function res = alignGreenLine(opts)
 % plane B. Before the first round and after every round: one YZ scan, so you
 % see the whole shape (greenYZBalance reads it).
 %
+% EVERY LINE IS PLACED BY AN XY SCAN FIRST (the user, 16 Dec 2026): before
+% a line at any z (the focus or a plane), an xy scan at that z (xyHalf 1.2
+% um, xyPoints 25 x 25, fast) around the middle seen there last; its middle
+% is found (greenRingCentre: a filled spot near the focus, a ring - a circle,
+% often brighter on one side - away from it); then the line goes THROUGH
+% that middle: a y line at the middle's x, centred on its y (shifted only as
+% far as needed to keep the fold window inside the line); an x line at the
+% middle's y. The window shows the xy scans with the middle found (+), the
+% focus spot's middle (x) and where the line will go (dashed).
+%
 % One plane:
 %   1. a y line through the focus (zFocus): the spot's centre = the fold
 %      centre for the plane line, and the light at the focus (the film's
@@ -53,7 +63,7 @@ function res = alignGreenLine(opts)
 %      clear change: the plane is skipped in later rounds (wrong channel?
 %      see mirrorAxis). Later rounds use the measured rate.
 %   5. moves toward the target: gain (80%) of the way the measured rate
-%      predicts, minStep..maxStep (5..50) steps, at most maxMoves (10) moves;
+%      predicts, minStep..maxStep (1..50) steps, at most maxMoves (10) moves;
 %      no progress toward the target over 3 moves: the plane stops there
 %      (no real change since the plane's start: back by the counter, "wrong
 %      channel?").
@@ -81,7 +91,7 @@ function res = alignGreenLine(opts)
 %     SCANS (steerBack), not by counting steps: + and - steps of these
 %     mirrors are not equal (the STED ones: 1.2-1.45x), and near +-1 the
 %     balance is saturated (an overshoot would not show). Small moves
-%     (5..50 steps) toward the balance aimed at, a focus line and a plane
+%     (minStep..maxStep steps) toward the balance aimed at, a focus line and a plane
 %     line after each; it stops at the first line within max(0.05, 2x the
 %     noise) of it, coming from the aligned side, once at least half of the
 %     counted steps are undone (+ and - steps differ, but never 2x); at most
@@ -112,9 +122,10 @@ function res = alignGreenLine(opts)
 %   (REQUIRED, see step 4)
 %   (+1: a + step lowers the balance; -1: raises it), target [] (= from the
 %   x lines, targetFromX true; [0 0] if targetFromX is false),
-%   lineHalf 2.0 um, linePoints 41, pixelTime 0.015 s, fastScan true,
+%   lineHalf 2.0 um, linePoints 41, xyHalf 1.2 um, xyPoints 25 (the xy scan
+%   before every line), pixelTime 0.015 s, fastScan true,
 %   autoSave [] (= the GUI's box), foldHalf 1.2 um, step 20, maxFirst 100,
-%   minStep 5, maxStep 50, gain 0.8, maxTravel 400, maxMoves 10, maxCycles 5,
+%   minStep 1 (any whole number >= 1), maxStep 50, gain 0.8, maxTravel 400, maxMoves 10, maxCycles 5,
 %   tolB 0.1, symTol 0.08, clearB 0.08, dimFrac 0.5, followAt 0.3 um,
 %   maxShift 1.5 um (the spot may move this far from centre, else stop),
 %   yzBefore true, yzAfter true, yzHalf 2.0 um, yzPointsY 41, yzRange [-4 4]
@@ -186,7 +197,15 @@ if isempty(o.scanFcn)
 end
 if isempty(o.autoSave), o.autoSave = false; end
 if isempty(o.centre) || numel(o.centre) ~= 2, error('alignGreenLine:centre', 'Give centre = [x y] of the green spot (um).'); end
-xC = snap(o.centre(1)); yC = snap(o.centre(2)); y0 = yC;
+xC = snap(o.centre(1)); yC = snap(o.centre(2)); y0 = yC; x0 = xC;
+scanC = [xC yC];        % the [x y] the next scan is centred on (every scan: set just before it)
+focusMid = [xC yC];     % the focus spot's middle (the latest xy scan at the focus)
+lastMid = struct();     % per z: the latest middle found there (the next xy scan there is centred on it)
+recXY = struct('scan', {}, 'round', {}, 'label', {}, 'z', {}, 'x', {}, 'y', {}, 'img', {}, 'R', {}, 'mid', {});
+events = {};            % the window's log (newest first)
+scanHist = struct('scan', {}, 'plane', {}, 'kind', {}, 'balance', {}, 'c1', {}, 'c2', {});   % every scan, for the graphs
+ctx = '';               % the banner's "where in the run" (round, plane, mirror)
+lightBy = '';           % the light check reads 'film' (the film level) or 'spot' (the spot's top: a dark film)
 
 % ---------------- output ----------------
 runDir = ''; csvFile = '';
@@ -227,10 +246,12 @@ stopReason = '';
 curRound = 0; curPlane = 1; lastB = NaN;
 
 settingsLine = sprintf(['focus z %.3f um; plane A z %.3f um with %s %s, plane B z %.3f um with %s %s; y lines %.1f um ' ...
-    '(%d points, %g ms, %s), fold within %.1f um of the spot; first moves %d steps (ask after %d), %d..%d per move, gain %.0f%%; ' ...
+    '(%d points, %g ms, %s), each through the middle of an xy scan at its z (%.1f x %.1f um, %d x %d); fold within %.1f um ' ...
+    'of the spot; first moves %d steps (ask after %d), %d..%d per move, gain %.0f%%; ' ...
     'at most %d steps from the start per mirror axis; stop and ask below %.0f%% of the light; tolB %.2f, symTol %.2f; ' ...
     'YZ scans %s'], zF, zPl(1), mir{1}.name, axL(axv(1)), zPl(2), mir{2}.name, axL(axv(2)), 2 * o.lineHalf, o.linePoints, ...
-    1000 * o.pixelTime, ifelse(o.fastScan, 'fast', 'slow'), o.foldHalf, o.step, o.maxFirst, o.minStep, o.maxStep, ...
+    1000 * o.pixelTime, ifelse(o.fastScan, 'fast', 'slow'), 2 * o.xyHalf, 2 * o.xyHalf, o.xyPoints, o.xyPoints, ...
+    o.foldHalf, o.step, o.maxFirst, o.minStep, o.maxStep, ...
     100 * o.gain, o.maxTravel, 100 * o.dimFrac, o.tolB, o.symTol, ...
     ifelse(o.yzAfter, sprintf('before the first round and after every round (%.1f x %.1f um, %d x %d)', 2 * o.yzHalf, ...
     diff(o.yzRange), o.yzPointsY, o.yzPointsZ), 'off'));
@@ -303,6 +324,7 @@ res.ok =~isempty(planes) && isempty(abortWhy) && isempty(userKind) && startsWith
 res.roundLog = roundLog;
 res.yz = yzs;
 res.lines = recLines;
+res.xy = recXY;          % every xy scan: its image, the middle found (R), where the line went (mid)
 res.counters = struct('start', startPos, 'final', finalPos());
 res.fromStart = struct();
 for k = 1:2, res.fromStart.(mir{k}.name) = mir{k}.getPosition() - startPos.(mir{k}.name); end
@@ -314,7 +336,8 @@ fprintf('%s', res.summary);
 writeSummary();
 if ~isempty(runDir)
     try
-        runS = struct('res', rmfield(res, 'lines'), 'lines', recLines, 'opts', rmfield(o, {'answerFcn', 'scanFcn'})); %#ok<NASGU>
+        runS = struct('res', rmfield(res, {'lines', 'xy'}), 'lines', recLines, 'xy', recXY, ...
+            'opts', rmfield(o, {'answerFcn', 'scanFcn'})); %#ok<NASGU>
         save(fullfile(runDir, 'run.mat'), '-struct', 'runS');
     catch e
         fprintf('   (run.mat not saved: %s)\n', e.message);
@@ -322,7 +345,8 @@ if ~isempty(runDir)
 end
 if ~isempty(V) && isvalid(V.f)
     setText({sprintf('DONE: %s', stopReason), sprintf('Counters from the start: %s %s, %s %s.', mir{1}.name, ...
-        mat2str(res.fromStart.(mir{1}.name)), mir{2}.name, mat2str(res.fromStart.(mir{2}.name)))});
+        mat2str(res.fromStart.(mir{1}.name)), mir{2}.name, mat2str(res.fromStart.(mir{2}.name))), ...
+        sprintf('Saved in %s', ifelse(isempty(runDir), '(nothing saved)', runDir))});
     set([V.stop V.fin], 'Enable', 'off');
     if ~isempty(runDir)
         try, print(V.f, fullfile(runDir, 'window.png'), '-dpng', '-r100'); catch, end
@@ -381,13 +405,14 @@ if ~isempty(runDir), fprintf('Saved to %s\n', runDir); end
             return
         end
         best = struct('cnt', cnt0, 'off', inf, 'b', NaN);
-        hdr = sprintf('ROUND %d of up to %d  |  PLANE %s (z = %.3f um)  |  %s %s', rnd, o.maxCycles, planeName{k}, z, ...
-            m.name, axL(ax));
+        hdr = sprintf('ROUND %d of up to %d  |  PLANE %s: z %.3f (%+.2f um from the focus)  |  mirror %s', rnd, ...
+            o.maxCycles, planeName{k}, z, z - zF, mirTxt(k));
 
         % 1. a y line through the focus (the spot's centre = the fold, and the
         %    light), then the y line at the plane - after every move again
         %    (the spot moves with the mirror: an old fold would lie)
-        say(hdr, {'1. a y line through the focus (the spot''s centre, the light), then one at the plane'});
+        say(hdr, {sprintf(['1. measure: at the focus an xy scan -> the spot''s middle -> a y line through it (the ' ...
+            'fold); at plane %s an xy scan -> the ring''s middle -> a y line through it (the balance)'], planeName{k})});
         [q, st] = measure('start', false);
         if strcmp(st, 'weak'), [q, st] = measure('again (weak)', false); end
         if strcmp(st, 'weak')
@@ -660,18 +685,25 @@ if ~isempty(runDir), fprintf('Saved to %s\n', runDir); end
                 fprintf('   (the spot moved to y %.3f: the lines follow it)\n', foldC);
                 yC = snap(foldC);
             end
-            if ~isfinite(Lref), Lref = qf.bg; Lref0 = qf.bg; end
+            if isempty(lightBy)
+                % (16 Dec: the background fell from ~700 to ~4 kcps - no film to
+                %  judge the light by: then the spot's top, film included)
+                lightBy = ifelse(qf.bg >= 0.05 * qf.peakLevel, 'film', 'spot');
+                logNote(sprintf('the light is judged by the %s (film %.0f, spot +%.0f above it)', ...
+                    ifelse(strcmp(lightBy, 'film'), 'film level', 'spot''s top (the film is dark)'), qf.bg, qf.peakLevel));
+            end
+            if ~isfinite(Lref), Lref = lightOf(qf); Lref0 = Lref; end
             if guard
-                act = dimGuard(qf.bg, Lref, 'the film at the focus', k, moved);
-                if strcmp(act, 'continue'), Lref = qf.bg; elseif ~strcmp(act, 'go'), st = act; return; end
+                act = dimGuard(lightOf(qf), Lref, sprintf('the %s at the focus', lightBy), k, moved);
+                if strcmp(act, 'continue'), Lref = lightOf(qf); elseif ~strcmp(act, 'go'), st = act; return; end
             end
             [q, ok] = planeLine(note);
             if ~ok, st = 'failed'; return; end
             if ~q.ok, st = 'weak'; return; end
-            if ~isfinite(bgRef(k)), bgRef(k) = q.bg; bgRef0(k) = q.bg; end
+            if ~isfinite(bgRef(k)), bgRef(k) = lightOf(q); bgRef0(k) = bgRef(k); end
             if guard
-                act = dimGuard(q.bg, bgRef(k), sprintf('the film at plane %s', planeName{k}), k, moved);
-                if strcmp(act, 'continue'), bgRef(k) = q.bg; elseif ~strcmp(act, 'go'), st = act; return; end
+                act = dimGuard(lightOf(q), bgRef(k), sprintf('the %s at plane %s', lightBy, planeName{k}), k, moved);
+                if strcmp(act, 'continue'), bgRef(k) = lightOf(q); elseif ~strcmp(act, 'go'), st = act; return; end
             end
         end
 
@@ -765,8 +797,14 @@ if ~isempty(runDir), fprintf('Saved to %s\n', runDir); end
         if strcmp(c, 'stop'), userKind = 'stopped'; end
     end
 
+    function L = lightOf(q)
+        % the light, for the brightness check: the film level, or with a dark
+        % film the spot's top (film included)
+        if strcmp(lightBy, 'spot'), L = q.bg + q.peakLevel; else, L = q.bg; end
+    end
+
     function L = startLevel(what, k)
-        if startsWith(what, 'the film at the focus'), L = Lref0; else, L = bgRef0(k); end
+        if endsWith(what, 'at the focus'), L = Lref0; else, L = bgRef0(k); end
         if ~isfinite(L) || L <= 0, L = NaN; end
     end
 
@@ -904,10 +942,26 @@ if ~isempty(runDir), fprintf('Saved to %s\n', runDir); end
     end
 
     function [q, ok] = lineAt(z, note, k, rnd)
-        % one y line at height z through (xC, yC), folded at foldC (the focus
-        % line: at its own centre)
+        % an xy scan at height z, its middle (the spot / the ring), then one
+        % y line THROUGH that middle, folded at foldC (the focus line: at its
+        % own centre)
         isFocus = strcmp(note, 'focus');
         q = greenLineBalance([], [], []);
+        if isFocus, lbl = 'the focus'; else, lbl = sprintf('plane %s', planeName{k}); end
+        [c, ok] = xyMiddle(z, lbl, k, rnd);
+        if ~ok, return; end
+        if isFocus
+            focusMid = c; xC = c(1); yC = c(2);
+            scanC = c;
+        else
+            % at the ring's x; centred on its y, but the fold window (foldC +-
+            % foldHalf) must stay inside the line
+            m = o.lineHalf - o.foldHalf - 0.1;
+            scanC = snap([c(1), min(max(c(2), foldC - m), foldC + m)]);
+        end
+        showLinePlan(isFocus, 'y');
+        nowDoing(sprintf('%s (z %.3f): a y line through the middle, at x %.3f, y %.2f..%.2f', lbl, z, scanC(1), ...
+            scanC(2) - o.lineHalf, scanC(2) + o.lineHalf));
         [S, ok] = scanLine(z, 'y');
         if ~ok, return; end
         if isFocus
@@ -927,8 +981,85 @@ if ~isempty(runDir), fprintf('Saved to %s\n', runDir); end
         end
         logScan(rnd, planeName{k}, note, mir{k}.name, axL(axv(k)), cnt, cnt - rs(k), z, S, q, ...
             ifelse(isFocus, NaN, foldC), txt, NaN, NaN);
-        showLine(S, q, isFocus, z, note, 'y');
+        showLine(S, q, isFocus, z, lbl, 'y', k);
+        if isFocus
+            event(sprintf('y line at the focus: spot centre y %.3f -> the fold for the plane lines', q.centre));
+        else
+            event(sprintf('y line at %s: balance %+.3f (target %+.2f)', lbl, q.balance, o.target(k)));
+        end
         if ~isFocus, showPath(); end
+    end
+
+    function [c, ok] = xyMiddle(z, lbl, k, rnd)
+        % an xy scan at height z around the middle seen there last (else the
+        % focus spot's); its middle (greenRingCentre) = where the line goes.
+        % No middle found: the last one is kept (said so). A scan that fails
+        % (counting, empty rows) is scanned again; then the run stops.
+        key = sprintf('z%d', round(1000 * z));
+        if isfield(lastMid, key), c = lastMid.(key); else, c = focusMid; end
+        ok = false;
+        if halted(), return; end
+        isFocus = strcmp(lbl, 'the focus');
+        nowDoing(sprintf('%s (z %.3f): an xy scan, %.1f x %.1f um around x %.3f y %.3f, to find the middle of the %s', ...
+            lbl, z, 2 * o.xyHalf, 2 * o.xyHalf, c(1), c(2), ifelse(isFocus, 'spot', 'ring')));
+        for t = 1:1 + o.scanRetries
+            scanC = c;
+            [S, msg] = rawScan(struct('kind', 'xy', 'half', o.xyHalf, 'n', o.xyPoints), z);
+            [good, why] = lineGood(S.img(:)');
+            if good, [good, why] = xyRows(S.img); end
+            if good, break; end
+            fprintf('   (xy scan %d: %s%s - scanned again)\n', nScans, why, ifelse(isempty(msg), '', [': ' msg]));
+            if t == 1 + o.scanRetries
+                abort(sprintf('the xy scan at z %.3f failed %d times (%s): stopped', z, t, why));
+                return
+            end
+        end
+        R = greenRingCentre(S.img, S.x, S.y, struct('hint', c));
+        if R.ok
+            cNew = snap([R.x R.y]);
+            if hypot(cNew(1) - x0, cNew(2) - y0) > o.maxShift + abs(z - zF) * 0.5
+                abort(sprintf(['the middle at z %.3f (x %.3f y %.3f) is %.2f um from the start (more than maxShift): ' ...
+                    'lost or another feature - stopped'], z, cNew, hypot(cNew(1) - x0, cNew(2) - y0)));
+                return
+            end
+            c = cNew;
+            lastMid.(key) = c;
+            txt = sprintf('xy at %s: %s middle x %.3f y %.3f%s%s', lbl, R.kind, c, ifelse(strcmp(R.kind, 'spot'), '', ...
+                sprintf(', ring radius %.2f um', R.radius)), ifelse(isFocus, '', sprintf(' (from the focus spot: x %+.3f, y %+.3f)', ...
+                c - focusMid)));
+            if ~isempty(R.reason), txt = [txt ' - ' R.reason]; end
+        else
+            txt = sprintf('xy at %s: no middle found (%s) - the line goes through x %.3f y %.3f as before', lbl, ...
+                R.reason, c);
+        end
+        recXY(end + 1) = struct('scan', nScans, 'round', rnd, 'label', lbl, 'z', z, 'x', S.x, 'y', S.y, 'img', S.img, ...
+            'R', R, 'mid', c);
+        cnt = counter(k);
+        Sx = struct('y', S.y, 'duration', S.duration);
+        logScan(rnd, ifelse(isFocus, '-', planeName{k}), ['xy ' ifelse(isFocus, 'focus', 'plane')], mir{k}.name, ...
+            axL(axv(k)), cnt, cnt - rs(k), z, Sx, [], NaN, txt, NaN, NaN);
+        event(txt);
+        showXY(S, R, z, lbl, c, isFocus);
+        ok = true;
+    end
+
+    function [good, why] = xyRows(img)
+        % an xy scan's rows: none flat (all one value: not scanned) and none
+        % lost (a row below 60% of BOTH its neighbours, where they carry
+        % light: >= 20% of the brightest row - the light can't dip like that
+        % in one row). Not "below the others": on a dark film (16 Dec, ~4
+        % kcps) the rows away from the spot are just dark, and a defocused
+        % ring can fill the scan, so no film level can be read off it.
+        good = true; why = '';
+        if ~o.lineCheck || size(img, 1) < 3, return; end
+        rMean = mean(img, 2); rStd = std(img, 0, 2);
+        bad = rStd == 0;
+        nb = min(rMean(1:end - 2), rMean(3:end));                       % (rows 2..end-1: the dimmer neighbour)
+        bad(2:end - 1) = bad(2:end - 1) | (rMean(2:end - 1) < 0.6 * nb & nb >= 0.2 * max(rMean));
+        if any(bad)
+            good = false;
+            why = sprintf('%d row(s) empty or flat (rows %s)', sum(bad), mat2str(find(bad)'));
+        end
     end
 
     function [S, ok] = scanLine(z, dir)
@@ -974,7 +1105,7 @@ if ~isempty(runDir), fprintf('Saved to %s\n', runDir); end
         % the stage where it was asked (read after the line), the line's span
         good = true; why = '';
         if ~o.lineCheck, return; end
-        want = [xC yC z];
+        want = [scanC z];
         fx = [~strcmp(dir, 'x'), ~strcmp(dir, 'y'), true];      % (the fixed axes)
         if isfield(S, 'stage') && numel(S.stage) == 3 && all(isfinite(S.stage))
             off = abs(S.stage(:)' - want);
@@ -1017,6 +1148,9 @@ if ~isempty(runDir), fprintf('Saved to %s\n', runDir); end
         end
         iP = find(strcmp({recLines.dir}, dir) & abs([recLines.z] - z) < 1e-3, 1, 'last');
         if isempty(iP), return; end
+        % (a dark film - its level below 5% of the line's top, or below 30
+        %  kcps: its level and the two ends are counting noise, not a slip)
+        if f.level < 0.05 * max(p) || f.level < 30, return; end
         pp = recLines(iP).p; ne2 = min(5, floor(numel(pp) / 4));
         l1 = median(pp(1:ne2)); l2 = median(pp(end - ne2 + 1:end));
         lvP = (l1 + l2) / 2; endsP = (l1 - l2) / max(l1 + l2, eps);
@@ -1061,8 +1195,13 @@ if ~isempty(runDir), fprintf('Saved to %s\n', runDir); end
         % "y like x": the same lines along x - a focus line (the spot's x
         % centre), then each plane folded there; their balances = the targets
         o.target = [0 0];
-        say('THE TARGET: the same lines along x (y should look like x)', ...
-            {'a focus line along x (the spot''s x centre), then a line along x at each plane'});
+        say('THE TARGETS: the same lines along x (y should look like x)', ...
+            {'an xy scan at the focus, an x line through the spot''s middle; then at each plane an xy scan and an x line through the ring''s middle'});
+        [c, ok] = xyMiddle(zF, 'the focus', 1, 0);
+        if ~ok, return; end
+        focusMid = c; xC = c(1); yC = c(2); scanC = c;
+        showLinePlan(true, 'x');
+        nowDoing(sprintf('the focus (z %.3f): an x line through the spot''s middle, at y %.3f', zF, scanC(2)));
         [S, ok] = scanLine(zF, 'x');
         if ~ok, return; end
         qx = greenLineBalance(S.p, S.pos, [], struct('W', o.foldHalf));
@@ -1070,12 +1209,20 @@ if ~isempty(runDir), fprintf('Saved to %s\n', runDir); end
             '(peak +%.0f), film %.0f'], qx.centre, qx.peakLevel, qx.bg), NaN, NaN);
         recLines(end + 1) = struct('scan', nScans, 'round', 0, 'plane', '-', 'kind', 'x focus', 'dir', 'x', 'z', zF, ...
             'pos', S.pos, 'p', S.p, 'q', qx, 'counter', NaN, 'fromStart', NaN);
-        showLine(S, qx, true, zF, 'x focus', 'x');
+        showLine(S, qx, true, zF, 'the focus', 'x', 0);
         if ~(qx.ok && isfinite(qx.centre)) || abs(qx.centre - xC) > o.maxShift
             logNote('no clear spot on the x focus line: the targets are 0');
             return
         end
+        event(sprintf('x line at the focus: spot centre x %.3f -> the fold for the x plane lines', qx.centre));
         for kp = 1:2
+            [c, ok] = xyMiddle(zPl(kp), sprintf('plane %s', planeName{kp}), kp, 0);
+            if ~ok, return; end
+            m = o.lineHalf - o.foldHalf - 0.1;
+            scanC = snap([min(max(c(1), qx.centre - m), qx.centre + m), c(2)]);
+            showLinePlan(false, 'x');
+            nowDoing(sprintf('plane %s (z %.3f): an x line through the ring''s middle, at y %.3f', planeName{kp}, ...
+                zPl(kp), scanC(2)));
             [S, ok] = scanLine(zPl(kp), 'x');
             if ~ok, return; end
             q = greenLineBalance(S.p, S.pos, qx.centre, struct('W', o.foldHalf));
@@ -1091,7 +1238,9 @@ if ~isempty(runDir), fprintf('Saved to %s\n', runDir); end
                 txt = sprintf('x line weak (%s): target of plane %s = 0', q.reason, planeName{kp});
             end
             logScan(0, planeName{kp}, 'x target', '-', '-', NaN, NaN, zPl(kp), S, q, qx.centre, txt, NaN, NaN);
-            showLine(S, q, false, zPl(kp), sprintf('x, plane %s', planeName{kp}), 'x');
+            showLine(S, q, false, zPl(kp), sprintf('plane %s', planeName{kp}), 'x', kp);
+            event(sprintf('x line at plane %s: balance %+.3f -> the TARGET for y there %+.3f', planeName{kp}, ...
+                q.balance, o.target(kp)));
         end
         fprintf('   THE TARGETS (y like x): plane A %+.3f, plane B %+.3f\n', o.target);
     end
@@ -1104,6 +1253,7 @@ if ~isempty(runDir), fprintf('Saved to %s\n', runDir); end
             yC + o.yzHalf, zF + o.yzRange(1), zF + o.yzRange(2))});
         zv = zF + linspace(o.yzRange(1), o.yzRange(2), o.yzPointsZ);
         for t = 1:2
+            scanC = [xC yC];        % (through the focus spot's middle)
             [S, msg] = rawScan(struct('kind', 'yz', 'half', o.yzHalf, 'n', o.yzPointsY, 'zv', zv), zv);
             [good, why] = lineGood(S.img(:)');
             if good, [good, why] = yzRows(S.img); end
@@ -1133,7 +1283,7 @@ if ~isempty(runDir), fprintf('Saved to %s\n', runDir); end
     function [S, msg] = rawScan(oo, z)
         msg = ''; lastwarn('');
         oo.pixelTime = o.pixelTime; oo.fastScan = o.fastScan; oo.autoSave = o.autoSave;
-        c = [xC yC];
+        c = scanC;              % (set by the caller just before: the line / xy scan's middle)
         t0 = tic;
         try
             if ~isempty(o.scanFcn), S = o.scanFcn(c, z, oo); else, S = labScan(c, z, oo); end
@@ -1151,6 +1301,12 @@ if ~isempty(runDir), fprintf('Saved to %s\n', runDir); end
             end
             S.p = double(S.p(:)'); S.pos = double(S.pos(:)');
             S.y = S.pos;            % (for the log: the line's span)
+        elseif strcmp(oo.kind, 'xy')
+            xv = c(1) + linspace(-oo.half, oo.half, oo.n);
+            if ~isfield(S, 'img') || ~isequal(size(S.img), [oo.n oo.n]), S.img = zeros(oo.n); S.x = xv; S.y = yv; end
+            if ~isfield(S, 'x') || numel(S.x) ~= oo.n, S.x = xv; end
+            if ~isfield(S, 'y') || numel(S.y) ~= oo.n, S.y = yv; end
+            S.img = double(S.img); S.x = double(S.x(:)'); S.y = double(S.y(:)');
         else
             nz = numel(oo.zv);
             if ~isfield(S, 'img') || ~isequal(size(S.img), [nz oo.n]), S.img = zeros(nz, oo.n); S.y = yv; S.z = oo.zv; end
@@ -1160,8 +1316,8 @@ if ~isempty(runDir), fprintf('Saved to %s\n', runDir); end
     end
 
     function S = labScan(c, z, oo)
-        % the lab's stage scanner: a y line at (x, z) or an x line at (y, z), or
-        % a YZ scan at x
+        % the lab's stage scanner: a y line at (x, z) or an x line at (y, z), an
+        % xy scan at z (rows = y, as the GUI's xy scans), or a YZ scan at x
         sp = StageScanParams();
         hw = oo.half;
         if strcmp(oo.kind, 'line') && strcmp(oo.dir, 'y')
@@ -1176,6 +1332,12 @@ if ~isempty(runDir), fprintf('Saved to %s\n', runDir); end
             sp.numPoints = [oo.n 1 1];
             sp.fixedPos = [c(1) c(2) z];
             sp.isFixed = [false true true];
+        elseif strcmp(oo.kind, 'xy')
+            sp.from = [c(1) - hw, c(2) - hw, z];
+            sp.to = [c(1) + hw, c(2) + hw, z];
+            sp.numPoints = [oo.n oo.n 1];
+            sp.fixedPos = [c(1) c(2) z];
+            sp.isFixed = [false false true];
         else
             sp.from = [c(1), c(2) - hw, min(oo.zv)];
             sp.to = [c(1), c(2) + hw, max(oo.zv)];
@@ -1196,6 +1358,14 @@ if ~isempty(runDir), fprintf('Saved to %s\n', runDir); end
             if isempty(img) || ~isnumeric(img) || numel(img(:, 1)) ~= numel(v), img = zeros(numel(v), 1); end
             S = struct('p', double(img(:, 1))', 'pos', double(v(:))');
             try, S.stage = [stage.Pos('x') stage.Pos('y') stage.Pos('z')]; catch, end   % (the check: where it was)
+        elseif strcmp(oo.kind, 'xy')
+            xv = sp.getFirstScanAxisVector(); yv = sp.getSecondScanAxisVector();
+            nx = numel(xv); ny = numel(yv);
+            if isempty(img) || ~isnumeric(img), img = zeros(ny, nx); end
+            img = double(img(:, :, 1));
+            if isequal(size(img), [nx ny]) && nx ~= ny, img = img'; end     % (rows must be y)
+            if ~isequal(size(img), [ny nx]), img = zeros(ny, nx); end
+            S = struct('img', img, 'x', double(xv(:))', 'y', double(yv(:))');
         else
             yv = sp.getFirstScanAxisVector(); zv = sp.getSecondScanAxisVector();
             ny = numel(yv); nz = numel(zv);
@@ -1211,8 +1381,15 @@ if ~isempty(runDir), fprintf('Saved to %s\n', runDir); end
         n = round(n);
         if n == 0, return; end
         d = [0 0]; d(axv(k)) = n;
+        nowDoing(sprintf('MOVING %s: %+d steps', mirTxt(k), n));
         mir{k}.moveBy(d);
+        event(sprintf('MOVED %s %+d steps (now %+d from the run''s start)', mirTxt(k), n, counter(k) - rs(k)));
         if o.settle_s > 0, pause(o.settle_s); end
+    end
+
+    function s = mirTxt(k)
+        % e.g. 'green1 y (Ch2)'
+        s = sprintf('%s %s (Ch%d)', mir{k}.name, axL(axv(k)), mir{k}.channels(axv(k)));
     end
 
     function c = counter(k)
@@ -1240,7 +1417,18 @@ if ~isempty(runDir), fprintf('Saved to %s\n', runDir); end
         nz = sum(p == 0);
         if nz > max(1, 0.05 * numel(p)), good = false; why = sprintf('%d points exactly 0 (counting out of step)', nz); return; end
         md = median(p(p > 0));
-        if any(p > 20 * md) && md > 0, good = false; why = 'an absurd point (> 20x the median)'; return; end
+        % an absurd point: > 20x the median AND alone (its neighbours below a
+        % quarter of it). A real bright spot on a dark line spans several
+        % points (16 Dec 16:28: the bead at plane A stopped the run here)
+        if md > 0
+            for i = find(p > 20 * md)
+                nb = p(max(1, i - 1):min(numel(p), i + 1)); nb(nb == p(i)) = [];
+                if isempty(nb) || all(nb < 0.25 * p(i))
+                    good = false; why = sprintf('an absurd point (%.0f, > 20x the median %.0f, alone)', p(i), md);
+                    return
+                end
+            end
+        end
     end
 
     % ---------------- questions, stop ----------------
@@ -1302,6 +1490,11 @@ if ~isempty(runDir), fprintf('Saved to %s\n', runDir); end
             fromStart), '-'), ifelse(isfinite(z), sprintf('z %.3f', z), 'YZ'), S.duration, txt);
         fprintf('%s\n', line);
         scanLog{end + 1} = line;
+        bh = NaN;
+        if ~isempty(q) && ~strcmp(note, 'focus') && ~startsWith(note, 'x') && ~startsWith(note, 'xy') && ...
+                ~startsWith(note, 'YZ'), bh = q.balance; end
+        scanHist(end + 1) = struct('scan', nScans, 'plane', pl, 'kind', note, 'balance', bh, ...
+            'c1', counter(1) - rs(1), 'c2', counter(2) - rs(2));
         if isempty(csvFile), return; end
         fid = fopen(csvFile, 'a');
         if fid < 0, return; end
@@ -1313,7 +1506,7 @@ if ~isempty(runDir), fprintf('Saved to %s\n', runDir); end
         end
         fprintf(fid, ['%d,%s,%d,%s,%s,%s,%s,%g,%g,%.4f,%.4f,%.4f,%.4f,%.4f,%d,%g,%d,%.2f,%.4f,%.4f,%.1f,%.3f,%.2f,' ...
             '%.4f,%.3f,%.3f,"%s"\n'], nScans, datestr(now, 'HH:MM:SS'), rnd, pl, strrep(note, ',', ';'), mname, axn, ...
-            cnt, fromStart, z, xC, yC, min(S.y), max(S.y), numel(S.y), 1000 * o.pixelTime, o.fastScan, S.duration, fc, ...
+            cnt, fromStart, z, scanC(1), scanC(2), min(S.y), max(S.y), numel(S.y), 1000 * o.pixelTime, o.fastScan, S.duration, fc, ...
             bal, bgv, rel, sgn, lc, yb, ya, strrep(strrep(txt, '"', ''''), ',', ';'));
         fclose(fid);
     end
@@ -1321,6 +1514,7 @@ if ~isempty(runDir), fprintf('Saved to %s\n', runDir); end
     function logNote(t)
         fprintf('   (%s)\n', t);
         scanLog{end + 1} = ['   note: ' t];
+        event(t);
     end
 
     function s = pct(v, ref)
@@ -1395,31 +1589,49 @@ if ~isempty(runDir), fprintf('Saved to %s\n', runDir); end
 
     % ---------------- the window ----------------
     function W = makeView()
+        % the window: a banner (what it is doing NOW), the xy scans at the
+        % focus and at the plane (the middle found, where the line goes), the
+        % latest line, the YZ scans; below: the y balance at each plane and
+        % the mirrors' steps scan by scan, and the log (newest at the top)
         W = struct();
-        W.f = figure('Name', 'GREEN alignment - 2 z points (line scans)', 'NumberTitle', 'off', 'Color', 'w', ...
-            'Position', [60 60 1250 760], 'CloseRequestFcn', @(h, ~) viewClose(h));
-        W.axLine = axes('Parent', W.f, 'Position', [0.05 0.60 0.40 0.34]);
-        W.axPath = axes('Parent', W.f, 'Position', [0.05 0.17 0.40 0.33]);
-        W.axYZ0 = axes('Parent', W.f, 'Position', [0.50 0.17 0.14 0.77]);
-        W.axYZ = axes('Parent', W.f, 'Position', [0.68 0.17 0.14 0.77]);
-        W.txt = uicontrol(W.f, 'Style', 'text', 'Units', 'normalized', 'Position', [0.845 0.17 0.15 0.77], ...
-            'HorizontalAlignment', 'left', 'BackgroundColor', 'w', 'FontSize', 9);
-        W.q = uicontrol(W.f, 'Style', 'text', 'Units', 'normalized', 'Position', [0.02 0.005 0.43 0.09], ...
+        W.f = figure('Name', 'GREEN alignment - 2 z points: xy scan -> the middle -> a line through it', ...
+            'NumberTitle', 'off', 'Color', 'w', 'Position', [40 40 1400 820], 'CloseRequestFcn', @(h, ~) viewClose(h));
+        W.now = uicontrol(W.f, 'Style', 'text', 'Units', 'normalized', 'Position', [0.01 0.945 0.98 0.045], ...
+            'HorizontalAlignment', 'left', 'BackgroundColor', [0.92 0.95 1], 'FontSize', 12, 'FontWeight', 'bold', ...
+            'String', 'Starting');
+        W.axXYf = axes('Parent', W.f, 'Position', [0.035 0.56 0.165 0.32]);
+        W.axXYp = axes('Parent', W.f, 'Position', [0.235 0.56 0.165 0.32]);
+        W.axLine = axes('Parent', W.f, 'Position', [0.44 0.56 0.30 0.32]);
+        W.axYZ0 = axes('Parent', W.f, 'Position', [0.775 0.56 0.08 0.32]);
+        W.axYZ = axes('Parent', W.f, 'Position', [0.895 0.56 0.08 0.32]);
+        W.axBal = axes('Parent', W.f, 'Position', [0.045 0.31 0.40 0.17]);
+        W.axCnt = axes('Parent', W.f, 'Position', [0.045 0.13 0.40 0.12]);
+        uicontrol(W.f, 'Style', 'text', 'Units', 'normalized', 'Position', [0.48 0.48 0.4 0.025], ...
+            'HorizontalAlignment', 'left', 'BackgroundColor', 'w', 'FontSize', 9, 'FontWeight', 'bold', ...
+            'String', 'What happened (newest at the top; also in scans.csv and summary.txt)');
+        W.txt = uicontrol(W.f, 'Style', 'listbox', 'Units', 'normalized', 'Position', [0.48 0.13 0.51 0.35], ...
+            'FontSize', 9, 'FontName', 'Consolas', 'String', {}, 'Max', 2, 'Min', 0, 'Value', []);
+        W.q = uicontrol(W.f, 'Style', 'text', 'Units', 'normalized', 'Position', [0.01 0.005 0.46 0.095], ...
             'HorizontalAlignment', 'left', 'BackgroundColor', 'w', 'FontSize', 10, 'FontWeight', 'bold', ...
             'ForegroundColor', [0.65 0.25 0], 'Visible', 'off');
         W.b = gobjects(1, 3);
         for i = 1:3
             W.b(i) = uicontrol(W.f, 'Style', 'pushbutton', 'Units', 'normalized', ...
-                'Position', [0.46 + 0.122 * (i - 1) 0.02 0.118 0.06], 'FontSize', 9, 'Visible', 'off', ...
+                'Position', [0.48 + 0.115 * (i - 1) 0.02 0.11 0.06], 'FontSize', 9, 'Visible', 'off', ...
                 'Callback', @(~, ~) setAnswer(i));
         end
         W.stop = uicontrol(W.f, 'Style', 'pushbutton', 'Units', 'normalized', 'Position', [0.83 0.02 0.07 0.06], ...
             'String', 'STOP', 'FontSize', 11, 'FontWeight', 'bold', 'BackgroundColor', [1 0.8 0.8], ...
             'Callback', @(~, ~) reqStop('now'));
-        W.fin = uicontrol(W.f, 'Style', 'pushbutton', 'Units', 'normalized', 'Position', [0.905 0.02 0.09 0.06], ...
+        W.fin = uicontrol(W.f, 'Style', 'pushbutton', 'Units', 'normalized', 'Position', [0.905 0.02 0.085 0.06], ...
             'String', 'Finish (this plane)', 'FontSize', 9, 'Callback', @(~, ~) reqStop('finish'));
         W.onStop = [];
-        title(W.axYZ0, 'YZ before'); title(W.axYZ, 'YZ latest');
+        title(W.axXYf, {'xy at THE FOCUS', '(not yet)'}, 'FontSize', 9);
+        title(W.axXYp, {'xy at a PLANE', '(not yet)'}, 'FontSize', 9);
+        title(W.axLine, 'the latest line (not yet)', 'FontSize', 10);
+        title(W.axYZ0, 'YZ before', 'FontSize', 9); title(W.axYZ, 'YZ latest', 'FontSize', 9);
+        title(W.axBal, 'the y balance at each plane, scan by scan', 'FontSize', 9);
+        title(W.axCnt, 'each mirror: steps from the run''s start', 'FontSize', 9);
         drawnow;
     end
 
@@ -1432,9 +1644,11 @@ if ~isempty(runDir), fprintf('Saved to %s\n', runDir); end
         userKind = kind;
         if strcmp(kind, 'now')
             fprintf('   STOP pressed: stopping now\n');
+            event('STOP pressed: stopping now, the mirrors stay where they are');
             if ~isempty(V) && isfield(V, 'onStop') && ~isempty(V.onStop), try, V.onStop(); catch, end, end
         else
             fprintf('   Finish pressed: ending after this plane\n');
+            event('Finish pressed: ending after this plane');
         end
     end
 
@@ -1444,66 +1658,165 @@ if ~isempty(runDir), fprintf('Saved to %s\n', runDir); end
     end
 
     function say(hdr, body)
+        % a new step: the banner shows where in the run (hdr) and the step;
+        % the step goes to the log
+        ctx = hdr;
+        for i = 1:numel(body), event(body{i}); end
         if isempty(V) || ~isvalid(V.f), return; end
-        setText([{hdr}; body(:)]);
-    end
-
-    function setText(lines)
-        if isempty(V) || ~isvalid(V.f), return; end
-        extra = {'', sprintf('%s %s: %+d steps from the start', mir{1}.name, axL(axv(1)), counter(1) - rs(1)), ...
-            sprintf('%s %s: %+d steps from the start', mir{2}.name, axL(axv(2)), counter(2) - rs(2)), ...
-            sprintf('limit: %d steps; stop below %.0f%% light', o.maxTravel, 100 * o.dimFrac)};
-        set(V.txt, 'String', [lines(:); extra(:)]);
+        if isempty(body), b1 = ''; else, b1 = body{1}; end
+        set(V.now, 'String', sprintf('%s   |   %s', hdr, b1));
         drawnow;
     end
 
-    function showLine(S, q, isFocus, z, note, dir)
+    function nowDoing(t)
+        % the banner: where in the run, and what it is doing at this moment
         if isempty(V) || ~isvalid(V.f), return; end
-        ax = V.axLine;
+        if isempty(ctx), s = ['NOW: ' t]; else, s = sprintf('%s   |   NOW: %s', ctx, t); end
+        set(V.now, 'String', s);
+        drawnow;
+    end
+
+    function event(t)
+        % one line in the window's log (newest first)
+        events = [{sprintf('%s  %s', datestr(now, 'HH:MM:SS'), t)}, events];
+        if numel(events) > 300, events = events(1:300); end
+        if isempty(V) || ~isvalid(V.f), return; end
+        set(V.txt, 'String', events, 'Value', []);
+        drawnow;
+    end
+
+    function setText(lines)
+        % the end (DONE / STOPPED): in the banner and the log
+        if isempty(V) || ~isvalid(V.f), return; end
+        for i = numel(lines):-1:1, event(lines{i}); end
+        set(V.now, 'String', lines{1}, 'BackgroundColor', ifelse(startsWith(lines{1}, 'DONE'), [0.88 1 0.88], ...
+            [1 0.9 0.85]));
+        showPath();
+        drawnow;
+    end
+
+    function showXY(S, R, z, lbl, c, isFocus)
+        % the xy scan at z: + = the middle found (where the line goes); at a
+        % plane also x = the focus spot's middle (their difference = the lean)
+        if isempty(V) || ~isvalid(V.f), return; end
+        if isFocus, ax = V.axXYf; else, ax = V.axXYp; end
         cla(ax);
-        plot(ax, S.pos, S.p, 'k.-'); hold(ax, 'on');
-        if isfinite(q.bg), plot(ax, S.pos([1 end]), q.bg * [1 1], ':', 'Color', [0.5 0.5 0.5]); end
-        c = q.c;
-        if isfinite(c)
-            yl = ylim(ax);
-            plot(ax, c * [1 1], yl, 'g-', 'LineWidth', 1.2);
-            plot(ax, 2 * c - S.pos, S.p, 'r--');          % the line mirrored at the fold
-            ylim(ax, yl);
+        imagesc(ax, S.x, S.y, S.img); axis(ax, 'xy', 'image'); colormap(ax, parula);
+        hold(ax, 'on');
+        if R.ok && ~isempty(R.ridge)
+            plot(ax, R.ridge(:, 1), R.ridge(:, 2), 'w.', 'MarkerSize', 7);
+            t = linspace(0, 2 * pi, 90);
+            plot(ax, c(1) + R.radius * cos(t), c(2) + R.radius * sin(t), 'w-', 'LineWidth', 0.8);
+        end
+        plot(ax, c(1), c(2), 'r+', 'MarkerSize', 16, 'LineWidth', 2);
+        if ~isFocus, plot(ax, focusMid(1), focusMid(2), 'wx', 'MarkerSize', 11, 'LineWidth', 1.8); end
+        hold(ax, 'off');
+        xlim(ax, S.x([1 end])); ylim(ax, S.y([1 end]));
+        xlabel(ax, 'x [\mum]'); ylabel(ax, 'y [\mum]');
+        if R.ok, kd = R.kind; else, kd = 'no middle found'; end
+        if isFocus
+            title(ax, {sprintf('xy at THE FOCUS, z %.3f', z), sprintf('+ = spot middle (%.3f, %.3f)', c)}, 'FontSize', 9);
+        else
+            title(ax, {sprintf('xy at %s, z %.3f (%+.2f um)', upper(lbl), z, z - zF), sprintf(['+ %s middle; x focus; ' ...
+                'off (%+.2f, %+.2f)'], kd, c - focusMid)}, 'FontSize', 9);
+        end
+        drawnow;
+    end
+
+    function showLinePlan(isFocus, dir)
+        % on the xy scan: where the line goes (red dashed)
+        if isempty(V) || ~isvalid(V.f), return; end
+        if isFocus, ax = V.axXYf; else, ax = V.axXYp; end
+        xl = xlim(ax); yl = ylim(ax);
+        hold(ax, 'on');
+        if strcmp(dir, 'y')
+            plot(ax, scanC(1) * [1 1], scanC(2) + o.lineHalf * [-1 1], '--', 'Color', [1 0.3 0.3], 'LineWidth', 1.5);
+        else
+            plot(ax, scanC(1) + o.lineHalf * [-1 1], scanC(2) * [1 1], '--', 'Color', [1 0.3 0.3], 'LineWidth', 1.5);
         end
         hold(ax, 'off');
+        xlim(ax, xl); ylim(ax, yl);
+        drawnow;
+    end
+
+    function showLine(S, q, isFocus, z, lbl, dir, k)
+        % the latest line: at a plane the fold window's two sides (blue = the
+        % - side, orange = the + side), the fold (green: the focus spot's
+        % centre), the line mirrored at the fold (red dashed) and the ring's
+        % middle along the line (red dotted)
+        if isempty(V) || ~isvalid(V.f), return; end
+        ax = V.axLine;
+        cla(ax); hold(ax, 'on');
+        c = q.c; yTop = max(1, max(S.p) * 1.1);
+        if isfinite(c) && ~isFocus
+            patch(ax, c + [-o.foldHalf 0 0 -o.foldHalf], [0 0 yTop yTop], [0.85 0.92 1], 'EdgeColor', 'none', ...
+                'DisplayName', sprintf('-%s side', dir));
+            patch(ax, c + [0 o.foldHalf o.foldHalf 0], [0 0 yTop yTop], [1 0.9 0.8], 'EdgeColor', 'none', ...
+                'DisplayName', sprintf('+%s side', dir));
+        end
+        plot(ax, S.pos, S.p, 'k.-', 'DisplayName', 'the line');
+        if isfinite(c)
+            plot(ax, 2 * c - S.pos, S.p, '--', 'Color', [0.8 0.2 0.2], 'DisplayName', 'mirrored at the fold');
+            plot(ax, c * [1 1], [0 yTop], '-', 'Color', [0 0.6 0], 'LineWidth', 1.5, 'DisplayName', ...
+                ifelse(isFocus, 'spot centre', 'fold = focus spot'));
+        end
+        key = sprintf('z%d', round(1000 * z));
+        if ~isFocus && isfield(lastMid, key)
+            mm = lastMid.(key)(1 + strcmp(dir, 'y'));
+            plot(ax, mm * [1 1], [0 yTop], ':', 'Color', [0.85 0 0], 'LineWidth', 1.5, 'DisplayName', 'ring middle');
+        end
+        if isfinite(q.bg), plot(ax, S.pos([1 end]), q.bg * [1 1], ':', 'Color', [0.5 0.5 0.5], 'DisplayName', 'background'); end
+        hold(ax, 'off');
+        xlim(ax, S.pos([1 end])); ylim(ax, [0 yTop]);
         xlabel(ax, sprintf('%s [\\mum]', dir)); ylabel(ax, 'kcps');
         if isFocus
-            title(ax, sprintf('%s, z = %.3f: spot at %s = %.3f (green); red = mirrored', note, z, dir, q.centre), ...
-                'FontSize', 10);
+            title(ax, {sprintf('%s line at THE FOCUS (z %.3f), through the spot''s middle', dir, z), ...
+                sprintf('spot centre %s = %.3f: the fold (green) for the plane lines', dir, q.centre)}, 'FontSize', 10);
+        elseif strcmp(dir, 'x')
+            title(ax, {sprintf('x line at %s (z %.3f), through the ring''s middle', upper(lbl), z), ...
+                sprintf('x balance %+.3f: the TARGET for the y lines there', q.balance)}, 'FontSize', 10);
         else
-            title(ax, sprintf('%s, z = %.3f: balance %+.3f (+ = more light on the - side)', note, z, q.balance), ...
+            tg = NaN; if k >= 1 && numel(o.target) == 2, tg = o.target(k); end
+            title(ax, {sprintf('y line at %s (z %.3f), through the ring''s middle', upper(lbl), z), ...
+                sprintf('balance %+.3f -> target %+.2f   (+ = more light in the blue, -y, side)', q.balance, tg)}, ...
                 'FontSize', 10);
         end
+        legend(ax, 'Location', 'northeastoutside', 'FontSize', 7);
         drawnow;
     end
 
     function showPath()
-        if isempty(V) || ~isvalid(V.f), return; end
-        ax = V.axPath;
-        cla(ax); hold(ax, 'on');
+        % scan by scan: the y balance at each plane (dashed: its target), and
+        % each mirror's steps from the run's start
+        if isempty(V) || ~isvalid(V.f) || isempty(scanHist), return; end
         col = {[0 0.45 0.74], [0.85 0.33 0.1]};
+        sc = [scanHist.scan];
+        xr = [min(sc) - 0.5, max(sc) + 0.5];
+        ax = V.axBal; cla(ax); hold(ax, 'on');
         for kk = 1:2
-            r = recLines(strcmp({recLines.plane}, planeName{kk}) & ~strcmp({recLines.kind}, 'focus') & ...
-                strcmp({recLines.dir}, 'y'));
-            if isempty(r), continue; end
-            b = arrayfun(@(x) x.q.balance, r);
-            plot(ax, [r.fromStart], b, '.-', 'Color', col{kk}, 'MarkerSize', 12, 'DisplayName', ...
-                sprintf('plane %s (%s %s)', planeName{kk}, mir{kk}.name, axL(axv(kk))));
-            plot(ax, r(end).fromStart, b(end), 'o', 'Color', col{kk}, 'MarkerSize', 9, 'HandleVisibility', 'off');
+            j = strcmp({scanHist.plane}, planeName{kk}) & isfinite([scanHist.balance]);
+            if any(j)
+                plot(ax, sc(j), [scanHist(j).balance], '.-', 'Color', col{kk}, 'MarkerSize', 12, ...
+                    'DisplayName', sprintf('plane %s (z %.2f), %s', planeName{kk}, zPl(kk), mirTxt(kk)));
+            end
+            if numel(o.target) == 2
+                plot(ax, xr, o.target(kk) * [1 1], '--', 'Color', col{kk}, 'DisplayName', ...
+                    sprintf('target %s %+.2f', planeName{kk}, o.target(kk)));
+            end
         end
-        xl = xlim(ax);
-        for kk = 1:2, plot(ax, xl, o.target(kk) * [1 1], '--', 'Color', col{kk}, 'HandleVisibility', 'off'); end
-        plot(ax, [-o.maxTravel -o.maxTravel], [-1 1], 'k:', [o.maxTravel o.maxTravel], [-1 1], 'k:', 'HandleVisibility', 'off');
         hold(ax, 'off');
-        ylim(ax, [-1.05 1.05]);
-        xlabel(ax, 'the plane''s mirror: steps from the run''s start (counter)'); ylabel(ax, 'balance');
-        title(ax, 'balance at each plane (o = latest); dotted: the 400-step limit', 'FontSize', 10);
-        legend(ax, 'Location', 'best');
+        xlim(ax, xr); ylim(ax, [-1.05 1.05]);
+        ylabel(ax, 'y balance');
+        title(ax, 'the y balance at each plane, scan by scan (dashed = its target)', 'FontSize', 9);
+        legend(ax, 'Location', 'best', 'FontSize', 7);
+        ax = V.axCnt; cla(ax); hold(ax, 'on');
+        stairs(ax, sc, [scanHist.c1], '-', 'Color', col{1}, 'LineWidth', 1.5, 'DisplayName', mirTxt(1));
+        stairs(ax, sc, [scanHist.c2], '-', 'Color', col{2}, 'LineWidth', 1.5, 'DisplayName', mirTxt(2));
+        hold(ax, 'off');
+        xlim(ax, xr);
+        xlabel(ax, 'scan number (time \rightarrow)'); ylabel(ax, 'steps');
+        title(ax, sprintf('each mirror: steps from the run''s start (limit \\pm%d)', o.maxTravel), 'FontSize', 9);
+        legend(ax, 'Location', 'best', 'FontSize', 7);
         drawnow;
     end
 
@@ -1519,9 +1832,10 @@ end
 function o = defaults(opts)
 o = struct('zFocus', [], 'zPlanes', [], 'centre', [], 'planeMirrors', {{'green1', 'green2'}}, ...
     'mirrorAxis', struct('green1', 2, 'green2', 2), 'knownDir', struct('green1', 0, 'green2', 0), ...
-    'target', [], 'targetFromX', true, 'lineHalf', 2.0, 'linePoints', 41, 'pixelTime', 0.015, 'fastScan', true, ...
+    'target', [], 'targetFromX', true, 'lineHalf', 2.0, 'linePoints', 41, 'xyHalf', 1.2, 'xyPoints', 25, ...
+    'pixelTime', 0.015, 'fastScan', true, ...
     'autoSave', [], ...
-    'foldHalf', 1.2, 'step', 20, 'maxFirst', 100, 'minStep', 5, 'maxStep', 50, 'gain', 0.8, 'maxTravel', 400, ...
+    'foldHalf', 1.2, 'step', 20, 'maxFirst', 100, 'minStep', 1, 'maxStep', 50, 'gain', 0.8, 'maxTravel', 400, ...
     'maxMoves', 10, 'backMoves', 15, 'maxCycles', 5, 'tolB', 0.1, 'symTol', 0.08, 'clearB', 0.08, 'dimFrac', 0.5, 'followAt', 0.3, ...
     'maxShift', 1.5, 'yzBefore', true, 'yzAfter', true, 'yzHalf', 2.0, 'yzPointsY', 41, 'yzRange', [-4 4], ...
     'yzPointsZ', 33, 'scanRetries', 2, 'lineCheck', true, 'levelJump', 0.5, 'endJump', 0.15, 'posTol', 0.1, 'settle_s', 0.2, 'live', true, 'ask', true, 'askEachPlane', true, ...
@@ -1562,14 +1876,49 @@ end
 if numel(o.target) == 1, o.target = o.target * [1 1]; end
 if ~isempty(o.target) && numel(o.target) ~= 2, error('alignGreenLine:opts', 'target = [tA tB] (or [] = from the x lines).'); end
 if isempty(o.target) && ~o.targetFromX, o.target = [0 0]; end
+% Small values are allowed (the user, 16 Dec 2026: "allow me to enter small
+% values as I want"): only what can't work is refused; small is a warning.
+if any(abs(o.zPlanes - o.zFocus) < 0.02)
+    error('alignGreenLine:opts', 'A z point is AT the focus (%.3f um): put each plane above or below it.', o.zFocus);
+end
 if any(abs(o.zPlanes - o.zFocus) < 0.3)
-    error('alignGreenLine:opts', 'The 2 z points must be off the focus (at least 0.3 um; about 1-2 um is good).');
+    warning('alignGreenLine:small', ['A z point is only %.2f um from the focus: the balance there changes little ' ...
+        'with the mirror (about 1-2 um is usual).'], min(abs(o.zPlanes - o.zFocus)));
 end
 if o.maxTravel > 400
     warning('alignGreenLine:travel', 'maxTravel %d is more than the 400 steps you asked for.', o.maxTravel);
 end
-if 2 * o.lineHalf < 2 * o.foldHalf + 0.6
-    error('alignGreenLine:opts', 'lineHalf must be at least foldHalf + 0.3 um (the ends are the background).');
+% steps: the mirrors move in whole steps, so the smallest is 1
+for f = {'step', 'minStep', 'maxStep', 'maxFirst'}
+    v = o.(f{1});
+    if ~isscalar(v) || ~isfinite(v) || round(v) < 1
+        error('alignGreenLine:opts', '%s = %g: the mirrors move in whole steps, the smallest is 1.', f{1}, v);
+    end
+    o.(f{1}) = round(v);
+end
+if o.minStep > o.maxStep
+    error('alignGreenLine:opts', 'minStep (%d) is more than maxStep (%d).', o.minStep, o.maxStep);
+end
+% lengths (um): any size > 0; a line shorter than the fold window + 0.3 um
+% has no background at its ends, so then the fold window shrinks to fit
+for f = {'lineHalf', 'foldHalf', 'xyHalf', 'yzHalf'}
+    if ~isscalar(o.(f{1})) || ~(o.(f{1}) > 0)
+        error('alignGreenLine:opts', '%s must be more than 0 um.', f{1});
+    end
+end
+if o.lineHalf < o.foldHalf + 0.3
+    fNew = o.lineHalf - 0.3;
+    if fNew < 0.1
+        error('alignGreenLine:opts', ['lineHalf %.2f um is too short: it needs at least 0.4 um (a fold window of ' ...
+            '0.1 um and 0.3 um of background at its ends).'], o.lineHalf);
+    end
+    warning('alignGreenLine:small', 'lineHalf %.2f um: the fold window is set to %.2f um (was %.2f) so it fits.', ...
+        o.lineHalf, fNew, o.foldHalf);
+    o.foldHalf = fNew;
+end
+if o.xyHalf < 0.5
+    warning('alignGreenLine:small', ['xyHalf %.2f um is small: away from the focus the ring (radius about 0.5 um) ' ...
+        'may not fit in the xy scan.'], o.xyHalf);
 end
 end
 

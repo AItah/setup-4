@@ -28,7 +28,8 @@ PiezoMirrors.init(cfg);
 ctrl = PiezoMirrors.get('sted1').controller;
 
 M = struct('F0', [0.15 -0.1], 'p0', [0.1 0.08], 'kF1', 1.5e-3, 'kF2', 0.4e-3, 'kp1', -0.23e-3, 'kp2', 0.6e-3, ...
-    'A', 2000, 'bg', 200, 's', 0.2, 'w', 0.15, 'bead', [-1.21 12.47], 'z', 4970.2, 'noise', 0.003);
+    'A', 2000, 'bg', 200, 's', 0.2, 'w', 0.15, 'bead', [-1.21 12.47], 'z', 4970.2, 'noise', 0.003, 'power', 1);
+pauseStep = 0;
 th1 = [0 0]; th2 = [0 0]; last = ctrl.getPosition(1:4);
 nReadCalls = 0; stopAt = inf; vStop = []; beadShift = @(nScan) [0 0]; nScanCalls = 0;
 common = struct('point', [M.bead + [0.08 -0.05], M.z], 'scanFcn', @fakeScan, 'readFcn', @fakeRead, ...
@@ -111,11 +112,37 @@ mv6 = vertcat(res6.rounds.moves);
 check(all(abs(mv6(:)) <= 60) && any(contains({res6.rounds.why}, 'maxTravel')) && res6.kEnd > res6.kStart, ...
     sprintf('far off: moves %s steps (limit 60), maxTravel said, counts %.0f -> %.0f', mat2str(mv6), res6.kStart, res6.kEnd));
 
+% ---------------- 7. Pause: the laser power is doubled by hand; the counts stay comparable ----------------
+resetOptics([0.15 -0.1], [0.1 0.08]);
+v7 = BeadMaxView('pause test');
+o7 = common; o7.liveView = v7; o7.settle_s = 0.05;
+pauseStep = 0;
+tm = timer('StartDelay', 0.3, 'Period', 0.2, 'ExecutionMode', 'fixedSpacing', 'TimerFcn', @(~, ~) pauseClicker(v7));
+start(tm);
+k7a = peakTrue();
+res7 = maximizeStedBead(o7);
+stop(tm); delete(tm);
+k7b = peakTrue();
+M.power = 1;
+check(numel(res7.powerLog) == 1 && abs(res7.powerScale - 2) < 0.1 && res7.kEnd > 1.2 * res7.kStart && k7b > 1.2 * k7a, ...
+    sprintf(['Pause, power x2, Continue: counts scaled by %.2f ("%s"); scaled counts %.0f -> %.0f, true %.0f -> %.0f ' ...
+    '(at the starting power)'], res7.powerScale, strjoin(res7.powerLog, ' | '), res7.kStart, res7.kEnd, k7a, k7b));
+close(v7.fig);
+
 fprintf('\n%d passed, %d failed\n', nPass, nFail);
 ok = nFail == 0;
 if ok, fprintf('ALL CHECKS PASSED\n'); end
 
     % ----------------------------------------------------------------
+    function pauseClicker(v)
+        % press Pause once; when the run waits: double the power, press Continue
+        if pauseStep == 0
+            v.togglePause(); pauseStep = 1;
+        elseif pauseStep == 1 && v.paused
+            M.power = 2; v.togglePause(); pauseStep = 2;
+        end
+    end
+
     function S = fakeScan(c, z, oo)
         nScanCalls = nScanCalls + 1;
         track();
@@ -141,7 +168,7 @@ if ok, fprintf('ALL CHECKS PASSED\n'); end
         F = Fnow(); p = pNow();
         Q = exp(-sum(p .^ 2) / (2 * M.w ^ 2));
         rx = b(1) - X; ry = b(2) - Y;
-        v = M.bg + M.A * Q * exp(-((rx - F(1)) .^ 2 + (ry - F(2)) .^ 2) / (2 * M.s ^ 2)) ...
+        v = M.power * M.bg + M.power * M.A * Q * exp(-((rx - F(1)) .^ 2 + (ry - F(2)) .^ 2) / (2 * M.s ^ 2)) ...
             .* exp(-(rx .^ 2 + ry .^ 2) / (2 * M.s ^ 2));
     end
 

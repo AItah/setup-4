@@ -4,6 +4,8 @@ classdef PiezoMirrorGui < handle
     %   PiezoMirrorGui                    % setup json below, all mirrors
     %   PiezoMirrorGui(jsonFile)          % another json (or a struct, see PiezoMirrors.init)
     %   PiezoMirrorGui(jsonFile, 'sted')  % only some groups / mirrors
+    %   PiezoMirrorGui([], 'green', [], false)            % the green mirrors, no camera
+    %   PiezoMirrorGui([], {'sted', 'green'}, [], false)  % both groups
     %   PiezoMirrorGui([], [], [], false) % without the camera window
     %
     % 4th argument camera: [] (default) = open the camera (first found) in a
@@ -15,7 +17,10 @@ classdef PiezoMirrorGui < handle
     % GUI closes the camera window too.
     %
     % If PiezoMirrors is already connected in this MATLAB session, the GUI
-    % uses that connection (scripts and GUI share it). Closing the window
+    % uses that connection (scripts and GUI share it). If that connection
+    % lacks mirrors the GUI was asked for (e.g. it was opened for 'sted' and
+    % the GUI for 'green'), the GUI ASKS to reconnect with both: nothing
+    % moves, the KIM101s keep their step counters. Closing the window
     % leaves the cubes connected; use "Disconnect" or PiezoMirrors.close
     % to release them (e.g. for the Kinesis GUI).
     %
@@ -36,6 +41,7 @@ classdef PiezoMirrorGui < handle
     properties
         confirmAbove = 2000      % ask before a single move larger than this (steps)
         logDir = 'C:\lab'        % position log CSV, GUI log, saved positions (if no counters file)
+        autoConfirm = []         % tests: true / false answers every Yes/Cancel question; [] = ask
     end
 
     properties (SetAccess = private)
@@ -56,10 +62,11 @@ classdef PiezoMirrorGui < handle
     end
 
     methods
-        function obj = PiezoMirrorGui(src, only, logDir, camera)
+        function obj = PiezoMirrorGui(src, only, logDir, camera, autoConfirm)
             if nargin < 1 || isempty(src), src = PiezoMirrorGui.DEFAULT_JSON; end
             if nargin < 2, only = []; end
             if nargin >= 3 && ~isempty(logDir), obj.logDir = logDir; end
+            if nargin >= 5, obj.autoConfirm = autoConfirm; end
             old = findall(groot, 'Type', 'figure', 'Tag', 'PiezoMirrorGui');
             if ~isempty(old)
                 figure(old(1));
@@ -328,8 +335,37 @@ classdef PiezoMirrorGui < handle
                 end
             else
                 obj.log('Using the existing connection (%s)', inst.source);
+                obj.offerReconnect(inst);
             end
             obj.refreshMirrorList();
+        end
+
+        function inst = offerReconnect(obj, inst)
+            % the open connection lacks some of the asked mirrors (e.g. opened
+            % for 'sted', the GUI asked for 'green'): offer to reconnect with
+            % both. Nothing moves; the KIM101s keep their step counters.
+            if isempty(obj.only), return; end
+            want = cellstr(obj.only);
+            names = cellfun(@(m) char(m.name), inst.mirrors, 'UniformOutput', false);
+            groups = cellfun(@(m) char(m.group), inst.mirrors, 'UniformOutput', false);
+            missing = want(~cellfun(@(w) any(strcmpi(w, names)) || any(strcmpi(w, groups)), want));
+            if isempty(missing), return; end
+            msg = sprintf(['The open mirror connection has %s, but not %s. Reconnect with both? Nothing moves ' ...
+                'and the step counters are kept. (No script may be moving the mirrors now.)'], ...
+                strjoin(names, ', '), strjoin(missing, ', '));
+            if ~obj.confirm(msg, 'Reconnect the mirrors')
+                obj.log('Kept the open connection (no %s)', strjoin(missing, ', '));
+                return
+            end
+            all_ = [names(:)', missing(:)'];
+            try
+                PiezoMirrors.close();
+                inst = PiezoMirrors.init(obj.src, all_);
+                obj.log('Reconnected with %s (%s)', strjoin(all_, ', '), inst.source);
+            catch err
+                inst = PiezoMirrors.getInstanceIfExists();
+                obj.alert(sprintf('Reconnecting failed: %s', err.message), 'Reconnect');
+            end
         end
 
         function disconnect(obj)
@@ -703,10 +739,18 @@ classdef PiezoMirrorGui < handle
         function alert(obj, msg, title)
             if nargin < 3, title = 'Piezo mirrors'; end
             obj.log('%s', msg);
-            if ~isempty(obj.fig) && isvalid(obj.fig), uialert(obj.fig, msg, title); end
+            if ~isempty(obj.fig) && isvalid(obj.fig) && strcmp(obj.fig.Visible, 'on')   % (uialert needs a shown window)
+                uialert(obj.fig, msg, title);
+            end
         end
 
         function ok = confirm(obj, msg, title)
+            if ~isempty(obj.autoConfirm)
+                ok = logical(obj.autoConfirm);
+                if ok, ans_ = 'Yes'; else, ans_ = 'Cancel'; end
+                obj.log('%s -> %s (autoConfirm)', msg, ans_);
+                return
+            end
             sel = uiconfirm(obj.fig, msg, title, 'Options', {'Yes', 'Cancel'}, ...
                 'DefaultOption', 2, 'CancelOption', 2);
             ok = strcmp(sel, 'Yes');

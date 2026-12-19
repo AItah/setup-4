@@ -22,6 +22,10 @@ function res = maximizeStedBead(opts)
 %      other way. Never more than maxTravel steps from where the axis
 %      started in this round - small moves, so the bead stays in the focus.
 %   4. the counts at the end of the round.
+% Pause (button): the run stops after the current reading (mirrors stay);
+% change the laser power by hand, press Continue: the same point is read
+% again and from then on all counts are divided by the power change, so
+% better / worse still compare (reads.csv keeps the raw counts too).
 % Stops when the last round of each mirror gained less than minGain, after
 % maxRounds, or with STOP (mirrors stay) / Finish this round.
 %
@@ -40,6 +44,12 @@ function res = maximizeStedBead(opts)
 
 if nargin < 1, opts = struct(); end
 o = defaults(opts);
+% an old BeadMaxView still loaded (MATLAB keeps a class while one of its windows is open)
+if o.live && isempty(o.liveView) && ~all(ismember({'waitPause', 'reading'}, methods('BeadMaxView')))
+    error('maximizeStedBead:oldWindow', ['An old version of the window (BeadMaxView) is still loaded. Close it and ' ...
+        'reload:\n  delete(findall(0, ''Type'', ''figure'', ''Name'', ''STED: maximise the bead signal''));\n' ...
+        '  clear maximizeStedBead BeadMaxView\nthen run again (or restart MATLAB).']);
+end
 axIdx = arrayfun(@(c) find('xy' == c), o.axes);
 
 % ---------------- mirrors ----------------
@@ -92,8 +102,8 @@ if ~isempty(o.outDir)
     mkdir(runDir);
     readsCsv = fullfile(runDir, 'reads.csv');
     scansCsv = fullfile(runDir, 'scans.csv');
-    writeLine(readsCsv, ['reading,time,round,mirror,axis,what,counter,fromAxisStart,kcps,ste,x_um,y_um,z_um,' ...
-        'kept,note']);
+    writeLine(readsCsv, ['reading,time,round,mirror,axis,what,counter,fromAxisStart,kcps,ste,kcpsRaw,powerScale,' ...
+        'x_um,y_um,z_um,kept,note']);
     writeLine(scansCsv, ['scan,time,round,status,z_um,xFrom_um,xTo_um,nx,yFrom_um,yTo_um,ny,pixelTime_ms,fastScan,' ...
         'duration_s,peakX_um,peakY_um,peak_kcps,background,noise,moved_um,note']);
 end
@@ -121,6 +131,8 @@ reads = struct('k', zeros(0, 1), 'round', zeros(0, 1), 'mirror', zeros(0, 1), 'a
     'cnt', zeros(0, 1), 'kcps', zeros(0, 1), 'ste', zeros(0, 1), 'kept', false(0, 1));
 lastGain = [NaN NaN];
 stopReason = '';
+powerScale = 1;         % laser power now / at the start (Pause button); counts are divided by it
+powerLog = {};
 
 % ---------------- rounds ----------------
 for r = 1:o.maxRounds
@@ -158,6 +170,8 @@ if ~isempty(rounds), res.kStart = rounds(1).kStart; res.kEnd = rounds(end).kEnd;
 res.counters = struct('start', start, 'final', struct('sted1', PiezoMirrors.get('sted1').getPosition(), ...
     'sted2', PiezoMirrors.get('sted2').getPosition()));
 res.reads = reads;
+res.powerLog = powerLog;
+res.powerScale = powerScale;
 res.outDir = runDir;
 res.summary = summaryText();
 fprintf('%s', res.summary);
@@ -301,7 +315,39 @@ if ~isempty(runDir), fprintf('Saved to %s\n', runDir); end
     end
 
     function [k, s] = readHere(a, what, kept)
-        % nReads readings at the bead point, averaged
+        % nReads readings at the bead point, averaged, divided by
+        % powerScale (laser power changes by hand: all counts stay at the
+        % starting power's scale). After the reading, a Pause (button) is
+        % handled here: the mirrors stay, the power is changed, and the
+        % same point is read again to set the new powerScale.
+        [kRaw, s] = readRaw();
+        k = kRaw / powerScale; s = s / powerScale;
+        logReading(a, what, kept, k, s, kRaw, '');
+        while ~halted() && ~isempty(view) && view.pauseRequested
+            if ~isempty(view)
+                view.explain({'PAUSED - change the laser power by hand now. The mirrors stay where they are.', ...
+                    ['Then press Continue: this point is read again, and from then on the counts are scaled back to ' ...
+                    'the starting power, so better / worse still compare.']});
+            end
+            fprintf('   PAUSED after reading %d: change the laser power, then press Continue\n', nRead);
+            view.waitPause('PAUSED: change the laser power by hand, then press Continue');
+            userStop();
+            if halted(), return; end
+            [kRaw2, s2] = readRaw();
+            if isfinite(kRaw2) && kRaw2 > 0 && isfinite(k) && k > 0
+                old = powerScale;
+                powerScale = kRaw2 / k;               % the same point keeps its (scaled) counts
+                powerLog{end + 1} = sprintf(['%s: laser power changed in round %d (%s): %.0f -> %.0f kcps at the same ' ...
+                    'point (power x%.2f; counts now divided by %.2f)'], datestr(now, 'HH:MM:SS'), r, m.name, ...
+                    k * old, kRaw2, powerScale / old, powerScale); %#ok<AGROW>
+                fprintf('   %s\n', powerLog{end});
+            end
+            s = s2 / powerScale;
+            logReading(a, 'after power change', kept, kRaw2 / powerScale, s, kRaw2, 'laser power changed');
+        end
+    end
+
+    function [k, s] = readRaw()
         v = NaN(1, o.nReads); e = NaN(1, o.nReads);
         for j = 1:o.nReads
             if halted(), break; end
@@ -312,16 +358,21 @@ if ~isempty(runDir), fprintf('Saved to %s\n', runDir); end
         s = std(v(g)) / sqrt(max(1, nnz(g)));
         if nnz(g) == 1, s = e(g); end
         if ~isfinite(s) || s <= 0, s = max(sqrt(max(k, 0) / max(o.readTime * 1000, eps)), eps); end
+    end
+
+    function logReading(a, what, kept, k, s, kRaw, note)
         nRead = nRead + 1;
         if a == 0, cnt = NaN; fromStart = NaN; axName = '-'; else, cnt = axisCounter(a); fromStart = NaN; axName = 'xy'; axName = axName(a); end
         reads.k(end + 1, 1) = nRead; reads.round(end + 1, 1) = r; reads.mirror(end + 1, 1) = mi;
         reads.axis(end + 1, 1) = a; reads.cnt(end + 1, 1) = cnt; reads.kcps(end + 1, 1) = k;
         reads.ste(end + 1, 1) = s; reads.kept(end + 1, 1) = kept;
-        fprintf('   reading %3d  %s  round %d  %s %s %-6s | counter %s | %.1f +- %.1f kcps\n', nRead, ...
-            datestr(now, 'HH:MM:SS'), r, m.name, axName, what, num2str(cnt), k, s);
+        fprintf('   reading %3d  %s  round %d  %s %s %-6s | counter %s | %.1f +- %.1f kcps%s\n', nRead, ...
+            datestr(now, 'HH:MM:SS'), r, m.name, axName, what, num2str(cnt), k, s, ...
+            ifelse(powerScale == 1, '', sprintf(' (raw %.1f, power x%.2f)', kRaw, powerScale)));
         if ~isempty(readsCsv)
-            writeLine(readsCsv, sprintf('%d,%s,%d,%s,%s,%s,%g,%g,%.2f,%.2f,%.4f,%.4f,%.4f,%d,""', nRead, ...
-                datestr(now, 'HH:MM:SS'), r, m.name, axName, what, cnt, fromStart, k, s, pt(1), pt(2), pt(3), kept));
+            writeLine(readsCsv, sprintf('%d,%s,%d,%s,%s,%s,%g,%g,%.2f,%.2f,%.2f,%.4f,%.4f,%.4f,%.4f,%d,"%s"', nRead, ...
+                datestr(now, 'HH:MM:SS'), r, m.name, axName, what, cnt, fromStart, k, s, kRaw, powerScale, pt(1), ...
+                pt(2), pt(3), kept, note));
         end
         if ~isempty(view), view.reading(nRead, k, s, mi, max(a, 1), kept); end
     end
@@ -446,7 +497,7 @@ if ~isempty(runDir), fprintf('Saved to %s\n', runDir); end
         txt = sprintf(['\n==== STED: maximise the bead signal  %s ====\nbead point at the start x %.3f, y %.3f, z %.3f um; ' ...
             'at the end x %.3f, y %.3f um\n%s\n%s\n%d readings, %d xy scans\ncounters: sted1 %s -> %s, sted2 %s -> %s\n' ...
             'stopped: %s\n'], datestr(now, 'yyyy-mm-dd HH:MM:SS'), pt0(1), pt0(2), pt0(3), pt(1), pt(2), settingsLine, ...
-            strjoin(lines, newline), nRead, nScan, mat2str(start.sted1), mat2str(PiezoMirrors.get('sted1').getPosition()), ...
+            strjoin([lines, cellfun(@(t) ['  ' t], powerLog, 'UniformOutput', false)], newline), nRead, nScan, mat2str(start.sted1), mat2str(PiezoMirrors.get('sted1').getPosition()), ...
             mat2str(start.sted2), mat2str(PiezoMirrors.get('sted2').getPosition()), stopReason);
     end
 
