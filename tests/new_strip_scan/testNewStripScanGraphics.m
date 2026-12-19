@@ -1,0 +1,105 @@
+function testNewStripScanGraphics()
+% Classic result GUI only, fake motion only. No real stage adapter is used.
+    cases = {[1 0 0], [2 0 1], [2 3 1]}; % X, ZX, ZXY: exercise nonstandard axes too.
+    views = {};
+    cleanup = onCleanup(@closeResultWindows); %#ok<NASGU>
+    selected = [];
+    for n = 1:3
+        config = struct('Centre', [10.5 20.5 30.5], 'Order', cases{n}, ...
+            'Vectors', {{[9 10 11 12], [19 20 21 22], [30 31]}}, ...
+            'IntegrationMs', 10, 'SettleMs', 0, 'BackAndForth', true, 'ReturnToCentre', false);
+        for a = find(config.Order == 0); config.Vectors{a} = config.Centre(a); end
+        plan = NewStripScanPlan.build(config);
+        view = NewStripScanResult(plan, @setRegion, 'off');
+        views{end+1} = view;
+        fake = NewStripScanFakeMotion();
+        run = NewStripScanRunner(plan, fake.interface(), @(~,xyz,~) sum(xyz));
+        run.start(false); view.attach(run);
+        assert(all(isnan(view.Data(:))));
+        assert(~isempty(view.Figure.WindowButtonMotionFcn) && ~isempty(view.Figure.WindowButtonDownFcn));
+        image = findobj(view.Axes, 'Type', 'image');
+        if n > 1; assert(all(image.AlphaData(:) == 0)); end
+        [xyz, sub, index] = NewStripScanPlan.point(plan, 1);
+        xy = xyz(plan.Axes(1));
+        if n > 1; xy(2) = xyz(plan.Axes(2)); end
+        [text, near, value] = view.inspectPoint(xy);
+        assert(isequal(near, xyz) && isnan(value) && ~isempty(strfind(text,'unmeasured'))); %#ok<STREMP>
+        for tick = 1:4; run.advance(); end
+        assert(run.Measured == 1);
+        view.sync(run);
+        [text, near, value] = view.inspectPoint(xy);
+        assert(isequal(near, xyz) && value == sum(xyz) && ~isempty(strfind(text,'SIMULATED'))); %#ok<STREMP>
+        view.pinPoint(xy);
+        saved = getappdata(view.Figure, 'ScanData');
+        assert(saved.Intensity(index) == sum(xyz) && saved.Measured == 1);
+        if n > 1
+            assert(nnz(image.AlphaData) == 1);
+            assert(image.CData(sub(1),sub(2)) == sum(xyz));
+            assert(strcmp(view.Axes.YDir,'normal'));
+        else
+            line = findobj(view.Axes, 'Type', 'line', 'Marker','o');
+            assert(nnz(isfinite(line.YData)) == 1);
+        end
+
+        colors = findobj(view.Figure, 'Type','uipanel','Title','Colormap');
+        auto = findobj(colors, 'Style','checkbox');
+        map = findobj(colors, 'Style','popupmenu');
+        map.Value = 4; map.Callback(map,[]);
+        assert(isequal(colormap(view.Axes), hot(size(colormap(view.Axes),1))));
+        edits = findobj(colors, 'Style','edit','Enable','on');
+        % Locate the min/max by their horizontal position, independent of handle order.
+        [~, order] = sort(arrayfun(@(h) h.Position(1), edits));
+        edits = edits(order);
+        auto.Value = 0;
+        edits(1).String = '10'; edits(2).String = '100'; edits(1).Callback(edits(1),[]);
+        assert(isequal(caxis(view.Axes),[10 100]));
+        edits(1).String = '200'; edits(1).Callback(edits(1),[]);
+        assert(isequal(caxis(view.Axes),[10 100])); % invalid scale keeps previous usable scale
+        auto.Value = 1; auto.Callback(auto,[]);
+        bounds = [plan.Vectors{plan.Axes(1)}([1 end]); 0 1];
+        if n > 1; bounds(2,:) = plan.Vectors{plan.Axes(2)}([1 end]); end
+        view.applyBounds(bounds);
+        assert(isequal(selected.Order, plan.Order) && isequal(run.Plan, plan));
+        run.stop(); view.sync(run);
+        assert(isgraphics(view.Figure) && nnz(isfinite(view.Data)) == 1);
+        if n == 3
+            slider = findobj(view.Figure, 'Style','slider');
+            slider.Value = 2; view.selectLayer();
+            assert(view.Layer == 2 && all(image.AlphaData(:) == 0));
+            slider.Value = 1; view.selectLayer();
+            assert(view.Layer == 1 && nnz(image.AlphaData) == 1);
+        end
+    end
+    assert(numel(findall(groot, 'Tag','NV_LAB_newStripScanResult')) == 3);
+    assert(all(cellfun(@(v) nnz(isfinite(v.Data)) == 1, views)));
+    % Closing an active result must stop its run and dispose its UI timer.
+    view = NewStripScanResult(views{1}.Plan, @setRegion, 'off');
+    fake = NewStripScanFakeMotion();
+    run = NewStripScanRunner(view.Plan, fake.interface(), @(~,~,~) 2);
+    run.start(false); view.attach(run);
+    window = view.Figure;
+    view.close();
+    assert(~run.Running && strcmp(run.Status,'Stopped') && fake.EndCount == 1 && ~isgraphics(window));
+    drawnow;
+    remainingTimers = timerfindall('Name','NV_LAB_newStripScanCrosshair');
+    % Older MATLAB timer arrays wrap Java objects and overload length/size,
+    % but not numel. Count the logical timer array, not its scalar wrapper.
+    assert(length(remainingTimers) == 3, sprintf('Expected 3 surviving result timers, found %d.', length(remainingTimers)));
+    root = fileparts(fileparts(fileparts(mfilename('fullpath'))));
+    output = fullfile(root, '.local', 'new-strip-scan');
+    if exist(output, 'dir')
+        print(views{2}.Figure, fullfile(output, 'result-preview.png'), '-dpng', '-r110');
+    end
+    fprintf('PASS: 1D/2D/3D result windows, independent data, NaN transparency, hover/marker mapping, region setup, layers and colour controls.\n');
+    function setRegion(next)
+        selected = next;
+    end
+end
+
+function closeResultWindows()
+    figures = findall(groot, 'Tag','NV_LAB_newStripScanResult');
+    for k = 1:numel(figures)
+        view = getappdata(figures(k), 'NewStripScanResult');
+        if ~isempty(view) && isvalid(view); delete(view); else; delete(figures(k)); end
+    end
+end
