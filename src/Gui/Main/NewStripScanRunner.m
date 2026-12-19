@@ -6,6 +6,7 @@ classdef NewStripScanRunner < handle
         Counts
         IntegrationMs
         Windows
+        IntensityRange
         Measured = 0
         Status = 'Ready'
         Message = ''
@@ -48,6 +49,7 @@ classdef NewStripScanRunner < handle
             obj.Counts = nan([plan.Shape plan.ChannelCount]);
             obj.IntegrationMs = nan(plan.Shape);
             obj.Windows = nan(plan.Shape);
+            obj.IntensityRange = repmat([Inf -Inf],plan.ChannelCount + double(plan.ChannelCount == 2),1);
             obj.Motion = motion;
             if isstruct(measure)
                 obj.Acquisition = measure;
@@ -188,6 +190,10 @@ classdef NewStripScanRunner < handle
                             end
                             validateattributes(value, {'numeric'}, {'real','finite','numel',obj.Plan.ChannelCount});
                             obj.Data(indices) = value;
+                            rangeValues = double(value(:));
+                            if obj.Plan.ChannelCount == 2; rangeValues(3) = sum(rangeValues); end
+                            obj.IntensityRange(:,1) = min(obj.IntensityRange(:,1),rangeValues);
+                            obj.IntensityRange(:,2) = max(obj.IntensityRange(:,2),rangeValues);
                             obj.Measured = obj.Measured + 1;
                             obj.Next = obj.Next + 1;
                             obj.Timing.Points = obj.Measured;

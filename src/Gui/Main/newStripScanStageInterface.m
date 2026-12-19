@@ -17,6 +17,7 @@ function motion = newStripScanStageInterface(parent)
     lastTarget = nan(1, 3);
     lastPosition = nan(1,3);
     positionTime = [];
+    monitorPositionTime = -Inf;
     pendingState = [];
     pendingTime = [];
     LIB = 'MCS2';
@@ -161,6 +162,13 @@ function motion = newStripScanStageInterface(parent)
             % Compare requested commands, not noisy encoder readings. The first
             % point commands all axes; subsequent points only change targets.
             if target(a) ~= lastTarget(a) || ~state.InPosition(a) || allowHaltRecovery
+                % Native Move pumps GUI events. Until a new snapshot is read,
+                % the live monitor must query actual motion instead of reusing
+                % a pre-move position or stationary state.
+                monitorPositionTime = -Inf;
+                if isappdata(groot,'NV_LAB_newStripScanTelemetry')
+                    rmappdata(groot,'NV_LAB_newStripScanTelemetry');
+                end
                 % Move is the same validated driver implementation used by
                 % move(), without emitting a legacy GUI refresh at every pixel.
                 stage.Move(names(a), target(a));
@@ -200,11 +208,13 @@ function motion = newStripScanStageInterface(parent)
         pos = lastPosition;
         moving = false;
         inPosition = false(1, 3);
+        channelState = zeros(1,3,'uint32');
         for a = 1:3
             commDelay();
             [rc, bits] = calllib(LIB, 'SA_CTL_GetProperty_i32', deviceId, a-1, hex2dec('0305000F'), 0, 1);
             assert(rc == 0, 'NewStripScan:Read', 'Could not read the stage state.');
             bits = typecast(int32(bits), 'uint32');
+            channelState(a) = bits;
             assert(bitand(bits, uint32(hex2dec('80'))) ~= 0, ...
                 'NewStripScan:Reference', 'All stage axes must be referenced.');
             faults = uint32(hex2dec('26F00')); % same fault flags as the SmarAct monitor
@@ -225,7 +235,14 @@ function motion = newStripScanStageInterface(parent)
         if withPosition
             lastPosition = pos;
             positionTime = tic;
+            monitorPositionTime = now;
             setappdata(groot, 'NV_LAB_newStripScanPosition', struct('Position', pos, 'Time', now));
+        end
+        if active
+            % Display-only telemetry. Scan readiness never uses this cache.
+            setappdata(groot,'NV_LAB_newStripScanTelemetry',struct( ...
+                'Lease',lease,'DeviceId',deviceId,'Position',pos, ...
+                'PositionTime',monitorPositionTime,'ChannelState',channelState,'StateTime',now));
         end
     end
 
@@ -312,6 +329,9 @@ function motion = newStripScanStageInterface(parent)
         if active && isappdata(groot, KEY) && isequal(getappdata(groot, KEY), lease)
             if ~isempty(scanner) && isvalid(scanner); scanner.mCurrentlyScanning = false; end
             rmappdata(groot, KEY);
+            if isappdata(groot,'NV_LAB_newStripScanTelemetry')
+                rmappdata(groot,'NV_LAB_newStripScanTelemetry');
+            end
         end
         active = false;
     end

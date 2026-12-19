@@ -155,6 +155,28 @@ Result rendering is capped at 10 Hz while scanning; completion/Stop/error always
 flush the final data. Hover/pins read the newest run data between renders.
 The static scan preview is redrawn only when its inputs change.
 
+GUI optimization (20 December): the scan publishes display-only measured XYZ
+and raw channel-state snapshots under its current motion lease. The new SmarAct
+monitor reuses matching snapshots up to 250 ms old and still reads actual
+controller targets and device state. A fresh scan-time monitor refresh therefore
+uses **4 DLL reads instead of 10**, removing six 5 ms communication gaps (30 ms)
+per eligible refresh, plus those reads' transport cost. The native move path
+invalidates shared data **before** it can dispatch UI callbacks; the monitor
+then performs its ordinary direct reads during motion. Missing, stale, malformed,
+foreign-lease or foreign-device data also fall back to direct reads. Reused
+position timestamps remain the original measurement time. The scan's own
+readiness/limit/fault checks never use the display cache.
+
+Unchanged monitor labels/lamps, scan banners and GO enable states no longer
+cause repeated UI assignments. Plot colormaps change only when their selection
+changes, and colour limits are assigned only when different. The runner updates
+small per-detector and per-point-Sum extrema as complete points are committed;
+automatic scaling remains global across all measured layers without rescanning
+the entire volume each frame. Unmeasured points remain excluded. Sum rendering
+processes only the displayed layer; hover/pins read individual values directly.
+Status-only synchronization skips rewriting an unchanged plot, and stationary
+crosshairs skip unchanged properties. Full saved data and final flushes remain.
+
 Saved `scan.Timing` and `run.Timing` report measured timing in milliseconds.
 `Points` is the completed-point count; `PeriodMs/Points` is the mean measured
 point interval (excluding scan startup/return/cleanup). `Last` has Move,
@@ -318,7 +340,12 @@ Copied-stage-flag regressions cover initial empty values, supported scalar
 types, rejection of malformed flags, a full fake scan with empty `forceStop`,
 HALT during scanning, and recovery through the fake movement path.
 Monitor-policy tests cover idle/moving/original-scan/new-scan states and the
-manual motion interlock. Performance tests run the actual photon adapter with
+manual motion interlock. Fake-IO monitor tests verify the 10-to-4 read reduction,
+stale/absent/future/malformed/foreign snapshots, actual-target reads, preserved
+position timestamps and failed-read flags. Graphics regressions check global
+scaling across two layers and two detectors/Sum, negative and unmeasured data,
+point hover, layer data, palette preservation and no status-only image rewrite.
+Performance tests run the actual photon adapter with
 injected in-memory hardware APIs: one upload/counter set across repeated
 points, one arm fence per batch, no normal-path stops, arm-before-move and
 trigger-after-In-position ordering, partial batch programs, failed software
@@ -342,6 +369,7 @@ Local MATLAB R2017b validation on 19 December 2026 passed 54 scan scenarios,
 34 scan-monitor cases, actual-adapter cache/Stop/partial-window checks, classic
 1D/2D/3D result checks (including detector/Sum views and saved metadata), and
 Code Analyzer for all new-button scan production files. No hardware was used.
+The GUI-optimization regressions were additionally validated on 20 December.
 
 The SDK synchronization/ready protocol follows Swabian's
 [pipeline synchronization](https://www.swabianinstruments.com/static/documentation/TimeTagger/InDepthGuides/PipelineSynchronization.html)
@@ -386,6 +414,11 @@ points, acquisition statistics should show one upload and one counter group,
 with reuse increasing each point. Check successive points contain fresh data
 and not accumulated copies of the previous point. Verify Stop on a cached
 trigger and in a long bounded-batch integration before a longer real scan.
+For the GUI optimization, also compare `PublishMs` and overall `PeriodMs` with
+the same open result windows. Live-monitor timer callbacks/deferred drawing can
+be charged to other phases when MATLAB dispatches callbacks, so `PublishMs`
+alone is not a complete measure of GUI overhead. Confirm the live monitor shows
+actual motion during long moves and resumes direct polling after completion.
 
 The reusable Software/Normal trigger behavior follows the Pulse Streamer
 [programming interface](https://www.swabianinstruments.com/static/documentation/pulse-streamer/v1.0/sections/interface.html);

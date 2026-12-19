@@ -129,6 +129,45 @@ function testNewStripScanGraphics()
     saved = getappdata(view.Figure,'ScanData');
     assert(saved.Measured == 1 && saved.Timing.Points == 1 && saved.Intensity(1) == 17);
     view.close();
+    % Scaling stays global across layers, with a true per-point Sum range.
+    % Unchanged palettes/data must not write graphics properties again.
+    config = views{3}.Plan; config.Detector = 'Both';
+    config.Vectors = {[10 11],[20 21],[30 31]};
+    plan = NewStripScanPlan.build(config);
+    samples = [3 10;-2 30;7 1;0 15;100 -20;-50 2;4 60;6 9];
+    fake = NewStripScanFakeMotion();
+    run = NewStripScanRunner(plan,fake.interface(),@(~,~,c) samples(c.PointNumber,:));
+    view = NewStripScanResult(plan,@setRegion,'off');
+    run.start(false); view.attach(run);
+    originalMap = colormap(view.Axes); imageWrites = 0;
+    image = findobj(view.Axes,'Type','image');
+    imageListener = addlistener(image,'CData','PostSet',@imageChanged);
+    for point = 1:plan.TotalPoints; run.advance(true); view.sync(run); end
+    assert(strcmp(run.Status,'Completed'),run.Message);
+    assert(isequal(run.IntensityRange,[-50 100;-20 60;-48 80]));
+    assert(isequal(colormap(view.Axes),originalMap));
+    before = imageWrites; view.sync(run);
+    assert(imageWrites == before,'An unchanged image was rewritten during status-only synchronization.');
+    slider = findobj(view.Figure,'Style','slider');
+    for layer = 1:2
+        slider.Value = layer; view.selectLayer();
+        for channel = 1:3
+            view.selectChannel(channel);
+            expected = run.Data(:,:,layer,1);
+            if channel == 2; expected = run.Data(:,:,layer,2); end
+            if channel == 3; expected = sum(run.Data(:,:,layer,:),4); end
+            assert(isequal(image.CData,expected) && all(image.AlphaData(:) == 1));
+            assert(isequal(view.Axes.CLim,run.IntensityRange(channel,:)));
+            for point = 1:plan.TotalPoints
+                [xyz,sub] = NewStripScanPlan.point(plan,point);
+                if sub(3) ~= layer; continue; end
+                [~,~,value] = view.inspectPoint(xyz(plan.Axes(1:2)));
+                assert(value == expected(sub(1),sub(2)));
+            end
+        end
+    end
+    assert(isequal(colormap(view.Axes),originalMap));
+    delete(imageListener); view.close();
     root = fileparts(fileparts(fileparts(mfilename('fullpath'))));
     output = fullfile(root, '.local', 'new-strip-scan');
     if exist(output, 'dir')
@@ -141,6 +180,7 @@ function testNewStripScanGraphics()
     function value = fakeRealMeasurement(~,~,~)
         value = struct('Counts',[20 40], 'IntegrationMs',10, 'Windows',200, 'Kcps',[2 4]);
     end
+    function imageChanged(~,~); imageWrites = imageWrites+1; end
 end
 
 function closeResultWindows()
