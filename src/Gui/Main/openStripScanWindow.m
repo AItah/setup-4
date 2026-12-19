@@ -229,7 +229,8 @@ function openStripScanWindow()
     scanRun = [];
     scanStarting = false;
     lastPreview = [];
-    lastStatusTime = [];
+    lastStatusMeasured = 0;
+    lastStatus = '';
     setappdata(fig, 'ApplyRegion', @applyRegion);
     setappdata(fig, 'MeasurementFcn', @newStripScanSimulatedMeasurement);
     for iAx = 1:3
@@ -246,7 +247,10 @@ function openStripScanWindow()
     % =================== callbacks ===================
     function safeTick()
         try
-            if isvalid(fig)
+            % Start/finish and explicit edits update the controls themselves.
+            % During a scan, strip callbacks update progress; avoid rebuilding
+            % the unchanged setup form every second. Keep startup cancellation.
+            if isvalid(fig) && (~isRunning() || scanStarting)
                 if chkCur.Value && ~isRunning() && ~isappdata(groot, 'NV_LAB_newStripScanLease')
                     pullCurrent();
                 end
@@ -498,6 +502,8 @@ function openStripScanWindow()
                 measure = acquisition.interface();
             end
             scanRun = NewStripScanRunner(plan, newStripScanStageInterface(fig), measure);
+            lastStatusMeasured = 0;
+            lastStatus = 'Scanning';
             result = NewStripScanResult(plan, @newStripScanApplyRegion, 'off');
             scanRun.Updated = @(r) scanUpdated(r, result);
             scanRun.Finished = @(r) scanFinished(r, result);
@@ -532,9 +538,9 @@ function openStripScanWindow()
 
     function scanUpdated(run, result)
         if isvalid(result); result.sync(run, true); end
-        if isvalid(fig) && (~run.Running || run.Measured == run.Plan.TotalPoints || ...
-                isempty(lastStatusTime) || toc(lastStatusTime) >= 0.1)
-            lastStatusTime = tic;
+        if isvalid(fig) && newStripScanShouldRefresh(run,lastStatusMeasured,lastStatus)
+            lastStatusMeasured = run.Measured;
+            lastStatus = run.Status;
             lblStatus.Text = sprintf('%s: %d / %d | %s', run.Status, run.Measured, ...
                 run.Plan.TotalPoints, run.Plan.IntensityLabel);
         end

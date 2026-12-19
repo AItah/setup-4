@@ -27,7 +27,13 @@ function motion = newStripScanStageInterface(parent)
     KEY = 'NV_LAB_newStripScanLease';
     motion = struct('Begin', @begin, 'Move', @move, 'Read', @read, 'State', @stateOnly, ...
         'Check', @check, 'Stop', @halt, 'End', @release, ...
-        'StartPosition',@() startPosition,'StopForReturn',@stopForReturn,'PrepareReturn',@prepareReturn);
+        'StartPosition',@getStartPosition,'StopForReturn',@stopForReturn,'PrepareReturn',@prepareReturn);
+
+    function position = getStartPosition()
+        % A nested getter reads the shared value set by Begin. An anonymous
+        % @() startPosition captures the initial NaNs when the adapter is built.
+        position = startPosition;
+    end
 
     function started = begin(plan)
         started = false;

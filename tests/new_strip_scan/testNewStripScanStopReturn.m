@@ -5,6 +5,32 @@ function testNewStripScanStopReturn()
         'BackAndForth',false,'ReturnToCentre',false,'Laser','Green');
     plan = NewStripScanPlan.build(config);
     scenarios = 0;
+    % MATLAB anonymous callbacks capture numeric values when constructed.
+    % Reproduce the failed startup with a valid measured pose but a getter
+    % frozen before Begin; then exercise the deferred nested-getter contract.
+    motion = NewStripScanFakeMotion();
+    api = deferredPositionInterface(motion,true);
+    run = NewStripScanRunner(plan,api,@(~,~,~) 7);
+    assert(~run.start(false) && strcmp(run.Status,'Failed'));
+    assert(all(isnan(run.StartPosition)) && all(isfinite(motion.StartPosition)));
+    assert(isempty(motion.Targets) && motion.EndCount == 1);
+    scenarios = scenarios+1;
+    motion = NewStripScanFakeMotion(); initial = motion.Position;
+    api = deferredPositionInterface(motion,false);
+    assert(all(isnan(api.StartPosition()))); % Not yet measured; never guess a centre.
+    run = NewStripScanRunner(plan,api,@(~,~,~) 7);
+    assert(run.start(false) && isequal(run.StartPosition,initial));
+    run.advance(true); run.stop(true);
+    assert(strcmp(run.Status,'Stopped') && isequal(motion.Position,initial) && isempty(run.LastError));
+    scenarios = scenarios+1;
+    % A genuinely invalid measured coordinate must still fail before movement.
+    for bad = [NaN Inf]
+        motion = NewStripScanFakeMotion(); motion.Position(2) = bad;
+        run = NewStripScanRunner(plan,motion.interface(),@(~,~,~) 7);
+        assert(~run.start(false) && strcmp(run.Status,'Failed'));
+        assert(isempty(motion.Targets) && motion.EndCount == 1 && ~isempty(run.LastError));
+        scenarios = scenarios+1;
+    end
     % Every scan phase returns to the measured start, independently of the
     % normal-completion centre checkbox. Neither centre nor first pixel is start.
     for phase = 0:4
@@ -140,6 +166,17 @@ function testNewStripScanStopReturn()
         if size(motion.Targets,1) <= 2; return; end
         assert(photons.Ends == 1 && photons.Enables(end) == 0 && strcmp(run.Status,'Returning'));
     end
+end
+function api = deferredPositionInterface(motion, frozen)
+    initial = nan(1,3);
+    api = motion.interface();
+    api.Begin = @begin;
+    if frozen; api.StartPosition = @() initial; else; api.StartPosition = @getPosition; end
+    function started = begin(plan)
+        started = motion.begin(plan);
+        initial = motion.Position;
+    end
+    function position = getPosition(); position = initial; end
 end
 function complete(run)
     for tick = 1:100

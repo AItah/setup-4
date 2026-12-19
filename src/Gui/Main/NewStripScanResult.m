@@ -38,7 +38,7 @@ classdef NewStripScanResult < handle
         LastMeasured = 0
         Constructed = false
         ChannelControl
-        RenderTime = []
+        LastStatus = ''
         DataRange
         LastMap = []
         LastCrosshair = []
@@ -191,14 +191,12 @@ classdef NewStripScanResult < handle
             obj.sync(run);
         end
 
-        function sync(obj, run, throttle)
-            if nargin < 3; throttle = false; end
+        function sync(obj, run, stripOnly)
+            if nargin < 3; stripOnly = false; end
             if ~isgraphics(obj.Figure); return; end
-            if throttle && run.Running && run.Measured < run.Plan.TotalPoints && ...
-                    ~isempty(obj.RenderTime) && toc(obj.RenderTime) < 0.1
+            if stripOnly && ~newStripScanShouldRefresh(run,obj.LastMeasured,obj.LastStatus)
                 return
             end
-            obj.RenderTime = tic;
             obj.Data = run.Data;
             obj.DataRange = run.IntensityRange;
             setappdata(obj.Figure, 'ScanData', struct('Plan', obj.Plan, 'Intensity', obj.Data, ...
@@ -213,6 +211,7 @@ classdef NewStripScanResult < handle
             end
             newData = obj.LastMeasured ~= run.Measured;
             obj.LastMeasured = run.Measured;
+            obj.LastStatus = run.Status;
             obj.StatusLabel.String = sprintf('%s | %d / %d | %s | %s', ...
                 run.Status, run.Measured, obj.Plan.TotalPoints, obj.Plan.IntensityLabel, run.Message);
             obj.StopButton.Enable = BooleanHelper.boolToOnOff(run.Running);

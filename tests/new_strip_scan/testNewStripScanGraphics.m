@@ -115,7 +115,7 @@ function testNewStripScanGraphics()
         view.close();
         assert(strcmp(run.Status,'Stopped') && fake.EndCount == 1);
     end
-    % Render throttling must not make hover/pins read stale scan data. Final
+    % Strip-boundary refreshes must not make hover/pins read stale scan data. Final
     % synchronization always retains the complete data/timing snapshot.
     view = NewStripScanResult(views{1}.Plan,@setRegion,'off');
     fake = NewStripScanFakeMotion();
@@ -183,6 +183,54 @@ function testNewStripScanGraphics()
     assert(isequal(saved.StartPosition,run.StartPosition));
     before = size(fake.Targets,1); view.close();
     assert(size(fake.Targets,1) == before && fake.EndCount == 1);
+    % Drive the actual automatic callback after EVERY phase/point. Only a
+    % completed strip writes plot data; hover stays live before that boundary.
+    for n = 1:3
+        plan = views{n}.Plan;
+        fake = NewStripScanFakeMotion();
+        run = NewStripScanRunner(plan,fake.interface(),@(~,~,~) 23);
+        view = NewStripScanResult(plan,@setRegion,'off');
+        run.start(false); view.attach(run);
+        run.Updated = @(r) view.sync(r,true);
+        imageWrites = 0;
+        plot = findobj(view.Axes,'Type','image'); property = 'CData';
+        if n == 1; plot = findobj(view.Axes,'Type','line','Marker','o'); property = 'YData'; end
+        listener = addlistener(plot,property,'PostSet',@imageChanged);
+        for point = 1:plan.TotalPoints
+            run.advance(true);
+            saved = getappdata(view.Figure,'ScanData');
+            expected = floor(point/plan.Counts(1))*plan.Counts(1);
+            assert(saved.Measured == expected);
+            assert(nnz(isfinite(view.Data)) == expected);
+            if point == 1
+                xyz = NewStripScanPlan.point(plan,1);
+                [~,~,value] = view.inspectPoint(xyz(plan.Axes(1:min(2,n))));
+                assert(value == 23 && saved.Measured == 0);
+            end
+        end
+        assert(imageWrites == plan.TotalPoints/plan.Counts(1),'Plot data was rewritten between strip boundaries.');
+        delete(listener); view.close();
+    end
+    % Stop/error mid-strip must force the partial data into the actual plot.
+    for failed = [false true]
+        plan = views{2}.Plan;
+        fake = NewStripScanFakeMotion();
+        run = NewStripScanRunner(plan,fake.interface(),@(~,~,~) 29);
+        view = NewStripScanResult(plan,@setRegion,'off');
+        run.start(false); view.attach(run); run.Updated = @(r) view.sync(r,true);
+        run.advance(true);
+        saved = getappdata(view.Figure,'ScanData'); assert(saved.Measured == 0);
+        if failed
+            fake.FailMoveAt = 2; run.advance(true);
+            assert(strcmp(run.Status,'Failed'));
+        else
+            run.stop(true); assert(strcmp(run.Status,'Stopped'));
+        end
+        saved = getappdata(view.Figure,'ScanData');
+        plot = findobj(view.Axes,'Type','image');
+        assert(saved.Measured == 1 && saved.Intensity(1) == 29 && nnz(plot.AlphaData) == 1);
+        view.close();
+    end
     root = fileparts(fileparts(fileparts(mfilename('fullpath'))));
     output = fullfile(root, '.local', 'new-strip-scan');
     if exist(output, 'dir')

@@ -151,8 +151,15 @@ Stop/error/exit still explicitly force outputs OFF and delete
 owned tasks. Limits, HALT, readiness, synchronization, width and overflow checks
 remain in effect.
 
-Result rendering is capped at 10 Hz while scanning; completion/Stop/error always
-flush the final data. Hover/pins read the newest run data between renders.
+Automatic result rendering and setup progress update **after each completed
+strip**, not after each point. A strip contains `Plan.Counts(1)` consecutive
+fast-axis positions, including snake and 3D scans. A 1D scan is one strip and
+gets its automatic plot update on completion. Explicit controls/save can still
+refresh immediately. Completion, Stop, Returning and error force the partial
+strip to display. Hover/pins read the newest run data between strip updates;
+the SmarAct live monitor and position crosshairs retain their independent timers.
+The setup form's periodic rebuild is skipped during a running scan; startup,
+completion and explicit setup edits still update its controls.
 The static scan preview is redrawn only when its inputs change.
 
 GUI optimization (20 December): the scan publishes display-only measured XYZ
@@ -371,6 +378,9 @@ stale/absent/future/malformed/foreign snapshots, actual-target reads, preserved
 position timestamps and failed-read flags. Graphics regressions check global
 scaling across two layers and two detectors/Sum, negative and unmeasured data,
 point hover, layer data, palette preservation and no status-only image rewrite.
+Strip-refresh regressions drive actual per-point callbacks in 1D/2D/3D, check
+one plot-data update per complete strip and live hover between updates, and
+verify that Stop/failure mid-strip flush the collected partial data.
 Performance tests run the actual photon adapter with
 injected in-memory hardware APIs: one upload/counter set across repeated
 points, one arm fence per batch, no normal-path stops, arm-before-move and
@@ -401,6 +411,12 @@ multiple polls without a HALT/error, stopping inside movement/acquisition,
 shutdown before return, repeated Stop, HALT before/during return, move failure,
 timeout and failed acquisition cleanup. The classic result's actual Stop Scan
 button is exercised, including retained data and the saved start coordinate.
+The start-position getter is a nested callback, so it reads the measured XYZ
+saved by Begin. An anonymous numeric-value callback froze the initial NaNs and
+caused "Expected input to be finite" when starting a scan. Regression checks
+reproduce that capture behavior, exercise the deferred getter through a scan
+and return, and retain rejection of genuinely NaN/Inf starting coordinates
+before movement. No missing position is replaced by a guessed centre/target.
 
 The SDK synchronization/ready protocol follows Swabian's
 [pipeline synchronization](https://www.swabianinstruments.com/static/documentation/TimeTagger/InDepthGuides/PipelineSynchronization.html)
