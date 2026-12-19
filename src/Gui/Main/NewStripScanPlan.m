@@ -39,7 +39,7 @@ classdef NewStripScanPlan
             plan.Simulated = true;
             plan.Units = 'um';
             plan.IntensityUnits = 'simulated a.u.';
-            plan.PositionToleranceUm = 0.001; % 1 nm; verify on the controller.
+            plan.PositionToleranceUm = 0.0025; % Layer crosshair display only; never a motion-completion check.
             plan.MoveTimeoutSeconds = 60;
         end
 

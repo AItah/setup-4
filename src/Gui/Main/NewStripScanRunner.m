@@ -23,6 +23,7 @@ classdef NewStripScanRunner < handle
         Sub
         Linear
         PhaseTime
+        MoveTime
         InTick = false
         StopRequested = false
         Acquired = false
@@ -69,13 +70,13 @@ classdef NewStripScanRunner < handle
                 switch obj.State
                     case 'move'
                         [obj.Target, obj.Sub, obj.Linear] = NewStripScanPlan.point(obj.Plan, obj.Next);
-                        obj.PhaseTime = tic;
+                        obj.MoveTime = tic;
                         obj.Motion.Move(obj.Target); % Existing move path waits and pumps GUI events.
                         obj.State = 'wait';
                     case {'wait', 'returnWait'}
                         state = obj.Motion.Read();
                         obj.Position = state.Position;
-                        if ~state.Moving && all(abs(obj.Position - obj.Target) <= obj.Plan.PositionToleranceUm)
+                        if ~state.Moving && all(state.InPosition)
                             if strcmp(obj.State, 'returnWait')
                                 obj.finish('Completed', 'Scan complete; returned to centre.');
                             elseif isempty(obj.Measure)
@@ -84,24 +85,30 @@ classdef NewStripScanRunner < handle
                                 obj.PhaseTime = tic;
                                 obj.State = 'settle';
                             end
-                        elseif toc(obj.PhaseTime) > obj.Plan.MoveTimeoutSeconds
-                            error('NewStripScan:Timeout', 'Movement did not reach its target within %g s.', obj.Plan.MoveTimeoutSeconds);
+                        else
+                            obj.checkArrivalTimeout(state);
                         end
                         obj.publish();
                     case 'settle'
                         % Settling is separate from the acquisition integration time.
                         state = obj.Motion.Read();
                         obj.Position = state.Position;
-                        assert(~state.Moving && all(abs(obj.Position - obj.Target) <= obj.Plan.PositionToleranceUm), ...
-                            'NewStripScan:PositionChanged', 'The stage moved during settling.');
+                        if state.Moving || ~all(state.InPosition)
+                            obj.State = 'wait'; % Wait for the controller, then restart the full settling delay.
+                            obj.checkArrivalTimeout(state);
+                            return
+                        end
                         if toc(obj.PhaseTime) >= obj.Plan.SettleMs / 1000
                             obj.State = 'measure';
                         end
                     case 'measure'
                         state = obj.Motion.Read();
                         obj.Position = state.Position;
-                        assert(~state.Moving && all(abs(obj.Position - obj.Target) <= obj.Plan.PositionToleranceUm), ...
-                            'NewStripScan:PositionChanged', 'The stage left the measurement position.');
+                        if state.Moving || ~all(state.InPosition)
+                            obj.State = 'wait';
+                            obj.checkArrivalTimeout(state);
+                            return
+                        end
                         context = struct('Plan', obj.Plan, 'PointNumber', obj.Next, ...
                             'Subscripts', obj.Sub, 'IsStopped', @() obj.isStopped());
                         value = obj.Measure(obj.Plan.IntegrationMs, obj.Position, context);
@@ -117,7 +124,7 @@ classdef NewStripScanRunner < handle
                         if obj.Next > obj.Plan.TotalPoints
                             if obj.Plan.ReturnToCentre
                                 obj.Target = obj.Plan.Centre;
-                                obj.PhaseTime = tic;
+                                obj.MoveTime = tic;
                                 obj.Motion.Move(obj.Target);
                                 obj.State = 'returnWait';
                             else
@@ -177,6 +184,15 @@ classdef NewStripScanRunner < handle
         end
     end
     methods (Access = private)
+        function checkArrivalTimeout(obj, state)
+            % Bound repeated loss of In position without treating encoder noise
+            % as movement. The settling allowance is separate from move timeout.
+            if toc(obj.MoveTime) > obj.Plan.MoveTimeoutSeconds + obj.Plan.SettleMs / 1000
+                error('NewStripScan:Timeout', ...
+                    'Timed out waiting for controller readiness: Moving=%d; In position X=%d, Y=%d, Z=%d.', ...
+                    state.Moving, state.InPosition(1), state.InPosition(2), state.InPosition(3));
+            end
+        end
         function leaveTick(obj)
             obj.InTick = false;
             if obj.StopRequested && obj.Running

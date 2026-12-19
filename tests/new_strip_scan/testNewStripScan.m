@@ -186,6 +186,7 @@ function testNewStripScan()
     assert(isempty(timerfind('Name','NV_LAB_newStripScanRunner')));
     count = count + 1;
     fprintf('PASS: %d hardware-free scan scenarios; no controller/API constructed.\n', count);
+    testNewStripScanReadiness();
     testNewStripScanGraphics();
     files = [dir(fullfile(root,'src','Gui','Main','NewStripScan*.m')); ...
         dir(fullfile(root,'src','Gui','Main','newStripScan*.m')); ...

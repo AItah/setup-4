@@ -6,6 +6,11 @@ classdef NewStripScanFakeMotion < handle
         Targets = zeros(0,3)
         ReadDelay = 0
         BusyReads = 0
+        InPositionDelay = 0
+        InPositionReads = 0
+        InPositionPattern = []
+        MovingPattern = []
+        PositionOffsets = [0 0 0]
         BeginAllowed = true
         EndCount = 0
         StopCount = 0
@@ -29,18 +34,32 @@ classdef NewStripScanFakeMotion < handle
             assert(size(obj.Targets,1) ~= obj.FailMoveAt, 'Fake:Move', 'Injected movement failure.');
             obj.Target = target;
             obj.BusyReads = obj.ReadDelay;
+            obj.InPositionReads = obj.InPositionDelay;
             if ~isempty(obj.OnMove); obj.OnMove(); end
         end
         function state = read(obj)
             obj.Reads = obj.Reads + 1;
             assert(obj.Reads ~= obj.FailReadAt, 'Fake:Read', 'Injected state read failure.');
             moving = obj.BusyReads > 0;
-            if moving
+            if obj.BusyReads > 0
                 obj.BusyReads = obj.BusyReads - 1;
-            else
-                obj.Position = obj.Target;
             end
-            state = struct('Position', obj.Position, 'Moving', moving);
+            if ~isempty(obj.MovingPattern)
+                moving = obj.MovingPattern(min(obj.Reads, numel(obj.MovingPattern)));
+            end
+            if ~moving
+                row = mod(obj.Reads-1, size(obj.PositionOffsets,1)) + 1;
+                obj.Position = obj.Target + obj.PositionOffsets(row,:);
+            end
+            inPosition = repmat(~moving && obj.InPositionReads == 0, 1, 3);
+            if ~moving && obj.InPositionReads > 0
+                obj.InPositionReads = obj.InPositionReads - 1;
+            end
+            if ~isempty(obj.InPositionPattern)
+                row = min(obj.Reads, size(obj.InPositionPattern,1));
+                inPosition = obj.InPositionPattern(row,:);
+            end
+            state = struct('Position', obj.Position, 'Moving', moving, 'InPosition', inPosition);
         end
         function check(obj)
             assert(~obj.Stopped, 'NewStripScan:Stopped', 'Injected stop.');

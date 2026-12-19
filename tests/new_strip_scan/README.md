@@ -12,7 +12,8 @@ Only `src/Gui/Main/openStripScanWindow.m` and new helper/test files change.
 
 The Scan button performs **real point-by-point stage motion** using
 `ClassMCS2.move`, including its limit/reference checks and movement-completion
-wait. An independent fresh position/state check precedes each acquisition.
+wait. Fresh controller state precedes each acquisition: Moving must be false
+and the controller's **In position** flag must be true for X, Y and Z.
 The only acquisition callback is a random simulator; no Pulse Streamer,
 Time Tagger, photon acquisition, laser switching or gating is started.
 
@@ -78,8 +79,19 @@ Stop processed inside its `drawnow` wait cannot start another axis. A previous
 HALT is recovered through the driver's existing confirmation dialog. Return to
 centre happens only on normal completion, never after Stop/failure. Physical XYZ
 scans currently require tilt correction to be disabled, to avoid silently
-changing the scan plane. The completion tolerance is 0.001 um (1 nm) and the
-timeout is 60 seconds; both require verification on the actual controller.
+changing the scan plane. Readiness uses the same **In position** channel-state
+bit (`0x80000`) already displayed by the unchanged SmarAct window. There is no
+application-imposed 1 nm encoder tolerance for movement or settling. Encoder
+noise is not interpreted as a new move. If Moving becomes true or In position
+becomes false during settling or before acquisition, the runner waits for
+readiness and restarts the full settling delay. A watchdog bounds this wait to
+60 seconds plus the configured settling duration. Timeout errors report the
+actual Moving/In-position flags. Limits, fault checks and Stop remain active.
+
+The adapter remembers its issued targets, so stationary encoder noise does
+not cause unnecessary moves on the fixed axes at every point. The plan's
+`PositionToleranceUm` is used only to draw crosshairs on a displayed 3D layer;
+it does not control scan execution.
 
 Each scan opens a separate result window. NaN values and transparent image
 pixels represent unmeasured points. Hover shows the nearest grid point without
@@ -110,6 +122,9 @@ and acquisition failures, timeout and partial data retention. Result-window
 checks cover 1D/2D/3D, independent data, unmeasured transparency, hover/marker
 coordinate mapping, layer selection, next-scan regions and colour controls.
 Code Analyzer checks the changed production files too.
+Eight additional readiness regressions cover stationary sensor variation over
+1 nm, late In position, readiness loss during settling/before acquisition,
+active movement, watchdog timeout, and Stop while waiting for readiness.
 
 The tests can run on the older local MATLAB using the classic result GUI.
 The existing `uifigure/uigridlayout` Strip scan setup needs the MATLAB version
@@ -117,8 +132,9 @@ already used by the new windows on the remote lab computer. Its full layout,
 mouse hit-testing and actual hardware adapter have not been exercised locally.
 
 Local validation on 19 December 2026 passed 54 motion/acquisition scenarios,
-the independent 1D/2D/3D result-window checks (including active-window closure),
-and Code Analyzer for all changed production files. All motion was fake.
+8 controller-readiness regressions, the independent 1D/2D/3D result-window
+checks (including active-window closure), and Code Analyzer for all changed
+production files. All motion was fake.
 
 ## Verification on the remote lab computer
 
