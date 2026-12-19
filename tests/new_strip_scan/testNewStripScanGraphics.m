@@ -168,6 +168,21 @@ function testNewStripScanGraphics()
     end
     assert(isequal(colormap(view.Axes),originalMap));
     delete(imageListener); view.close();
+    % The actual result Stop Scan button requests normal stop-and-return;
+    % closing the result afterwards must not schedule another move.
+    plan = views{1}.Plan;
+    fake = NewStripScanFakeMotion();
+    run = NewStripScanRunner(plan,fake.interface(),@(~,~,~) 3);
+    view = NewStripScanResult(plan,@setRegion,'off');
+    run.start(false); view.attach(run); run.advance(true);
+    button = findobj(view.Figure,'Style','pushbutton','String','Stop Scan');
+    button.Callback(button,[]); view.sync(run);
+    saved = getappdata(view.Figure,'ScanData');
+    assert(strcmp(run.Status,'Stopped') && isequal(fake.Position,run.StartPosition));
+    assert(fake.StopCount == 0 && fake.CancelCount == 1 && saved.Measured == 1);
+    assert(isequal(saved.StartPosition,run.StartPosition));
+    before = size(fake.Targets,1); view.close();
+    assert(size(fake.Targets,1) == before && fake.EndCount == 1);
     root = fileparts(fileparts(fileparts(mfilename('fullpath'))));
     output = fullfile(root, '.local', 'new-strip-scan');
     if exist(output, 'dir')

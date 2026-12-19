@@ -13,6 +13,9 @@ function motion = newStripScanStageInterface(parent)
     graphCallbacks = {};
     haltButton = [];
     active = false;
+    emergencyHalted = false;
+    controlledStop = false;
+    startPosition = nan(1,3);
     allowHaltRecovery = false;
     lastTarget = nan(1, 3);
     lastPosition = nan(1,3);
@@ -23,7 +26,8 @@ function motion = newStripScanStageInterface(parent)
     LIB = 'MCS2';
     KEY = 'NV_LAB_newStripScanLease';
     motion = struct('Begin', @begin, 'Move', @move, 'Read', @read, 'State', @stateOnly, ...
-        'Check', @check, 'Stop', @halt, 'End', @release);
+        'Check', @check, 'Stop', @halt, 'End', @release, ...
+        'StartPosition',@() startPosition,'StopForReturn',@stopForReturn,'PrepareReturn',@prepareReturn);
 
     function started = begin(plan)
         started = false;
@@ -63,7 +67,8 @@ function motion = newStripScanStageInterface(parent)
             label = plan.IntensityLabel;
             if strcmp(plan.Mode, 'move'); label = 'Move only; no acquisition'; end
             text = sprintf(['REAL stage movement; %s.\n\n%s\n\n' ...
-                '%d points. Integration time: %g ms. Settle: %g ms.\nReturn to centre: %s.'], ...
+                '%d points. Integration time: %g ms. Settle: %g ms.\nReturn to centre: %s.\n' ...
+                'Stop Scan returns to the measured position at scan start; HALT cancels all motion.'], ...
                 label, strjoin(lines, newline), plan.TotalPoints, plan.IntegrationMs, plan.SettleMs, ...
                 BooleanHelper.boolToOnOff(plan.ReturnToCentre));
             if strcmp(parent.Tag, 'NV_LAB_stripScanWindow')
@@ -82,10 +87,13 @@ function motion = newStripScanStageInterface(parent)
         validateBounds(plan);
         initial = read();
         assert(~initial.Moving, 'NewStripScan:Busy', 'The stage moved while confirmation was open.');
+        startPosition = initial.Position;
         lease = tempname;
         setappdata(groot, KEY, lease);
         active = true;
         stopped = false;
+        emergencyHalted = false;
+        controlledStop = false;
         lastTarget(:) = NaN;
         try
             % Reserve the scan interlock. The SmarAct window refuses GO/steps
@@ -172,6 +180,7 @@ function motion = newStripScanStageInterface(parent)
                 % Move is the same validated driver implementation used by
                 % move(), without emitting a legacy GUI refresh at every pixel.
                 stage.Move(names(a), target(a));
+                if stopped && controlledStop; return; end % Expected normal cancellation; no next scan axis.
                 allowHaltRecovery = false; % the existing driver asks to recover from a previous HALT
                 check();
                 state = readSnapshot(false);
@@ -247,13 +256,27 @@ function motion = newStripScanStageInterface(parent)
     end
 
     function latchHalt()
+        emergencyHalted = true;
+        controlledStop = false;
         stopped = true;
         stage.Halt(); % latch in the existing driver too; existing button sends immediate STOP
+    end
+
+    function stopForReturn()
+        % A regular controller stop, retaining the configured motion profile.
+        % Never invoke the HALT button or set the driver's emergency latch.
+        % The runner waits for Moving=false before issuing the validated return.
+        if ~active; return; end
+        controlledStop = ~emergencyHalted;
+        stopped = true;
+        sendStopCommands('NewStripScan:StopFailed','Normal stage stop failed; return is not allowed.');
     end
 
     function halt()
         if ~active; return; end
         stopped = true;
+        emergencyHalted = true;
+        controlledStop = false;
         stage.Halt();
         if ~isempty(haltButton) && isgraphics(haltButton(1))
             callback = haltButton(1).ButtonPushedFcn;
@@ -264,18 +287,34 @@ function motion = newStripScanStageInterface(parent)
         else
             % The monitor may have been closed during a scan. Keep the same
             % emergency stop available, without issuing a new movement.
-            failures = [];
-            for ch = 0:2
-                commDelay();
-                try
-                    rc = calllib(LIB, 'SA_CTL_Stop', deviceId, ch, 0);
-                catch
-                    rc = -1;
-                end
-                failures(end+1) = rc; %#ok<AGROW>
-            end
-            assert(all(failures == 0), 'NewStripScan:HaltFailed', 'STOP failed; use the controller emergency stop.');
+            sendStopCommands('NewStripScan:HaltFailed','STOP failed; use the controller emergency stop.');
         end
+    end
+
+    function sendStopCommands(identifier, message)
+        failures = [];
+        for ch = 0:2
+            commDelay();
+            try
+                rc = calllib(LIB,'SA_CTL_Stop',deviceId,ch,0);
+            catch
+                rc = -1;
+            end
+            failures(end+1) = rc; %#ok<AGROW>
+        end
+        assert(all(failures == 0),identifier,message);
+    end
+
+    function prepareReturn()
+        assert(controlledStop && ~emergencyHalted, 'NewStripScan:Stopped', ...
+            'Return cancelled by HALT or another stop.');
+        props = stageProperties();
+        assert(~props.forceStop, 'NewStripScan:Stopped', 'Return cancelled: the stage was halted.');
+        controlledStop = false;
+        stopped = false;
+        allowHaltRecovery = false; % Never recover an emergency HALT automatically.
+        lastTarget(:) = NaN; % An interrupted move may not have reached its previous target.
+        check(); % Same ownership, connection and activity checks as every move.
     end
 
     function props = stageProperties()

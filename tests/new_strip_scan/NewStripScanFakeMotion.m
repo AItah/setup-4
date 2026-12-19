@@ -21,16 +21,24 @@ classdef NewStripScanFakeMotion < handle
         FullReads = 0
         StateReads = 0
         OnMove = []
+        StartPosition = [NaN NaN NaN]
+        ControlledStop = false
+        CancelCount = 0
+        DecelerationReads = 2
+        OnPrepareReturn = []
     end
     methods
         function api = interface(obj, lightState)
             api = struct('Begin', @(p) obj.begin(p), 'End', @() obj.finish(), ...
                 'Move', @(p) obj.move(p), 'Read', @() obj.read(), ...
-                'Check', @() obj.check(), 'Stop', @() obj.stop());
+                'Check', @() obj.check(), 'Stop', @() obj.stop(), ...
+                'StartPosition',@() obj.StartPosition,'StopForReturn',@() obj.stopForReturn(), ...
+                'PrepareReturn',@() obj.prepareReturn());
             if nargin > 1 && lightState; api.State = @() obj.state(); end
         end
         function ok = begin(obj, ~)
             ok = obj.BeginAllowed;
+            obj.StartPosition = obj.Position;
         end
         function move(obj, target)
             obj.Targets(end+1,:) = target;
@@ -78,6 +86,19 @@ classdef NewStripScanFakeMotion < handle
         function stop(obj)
             obj.StopCount = obj.StopCount + 1;
             obj.Stopped = true;
+            obj.ControlledStop = false;
+        end
+        function stopForReturn(obj)
+            obj.CancelCount = obj.CancelCount+1;
+            obj.Stopped = true;
+            obj.ControlledStop = true;
+            obj.BusyReads = min(obj.BusyReads,obj.DecelerationReads);
+        end
+        function prepareReturn(obj)
+            if ~isempty(obj.OnPrepareReturn); obj.OnPrepareReturn(); end
+            assert(obj.ControlledStop,'NewStripScan:Stopped','Fake emergency HALT forbids return.');
+            obj.ControlledStop = false;
+            obj.Stopped = false;
         end
         function finish(obj)
             obj.EndCount = obj.EndCount + 1;

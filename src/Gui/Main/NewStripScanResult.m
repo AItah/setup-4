@@ -105,7 +105,8 @@ classdef NewStripScanResult < handle
             info = uipanel('Parent', header, 'Title', 'Scan', 'Position', [0.66 0.06 0.33 0.91]);
             obj.StopButton = uicontrol(stopStyle{:}, 'Parent', info, ...
                 'Units', 'normalized', 'Position', [0.04 0.69 0.92 0.23], 'String', 'Stop Scan', ...
-                'Callback', @(~,~) obj.stop());
+                'TooltipString','Stop acquisition and return to the measured scan-start position; HALT cancels motion', ...
+                'Callback', @(~,~) obj.stop(true));
             choices = plan.ChannelNames;
             if plan.ChannelCount == 2; choices{end+1} = 'Sum'; end
             obj.ChannelControl = uicontrol(popupStyle{:}, 'Parent', info, ...
@@ -204,7 +205,7 @@ classdef NewStripScanResult < handle
                 'Counts', run.Counts, 'IntegrationMs', run.IntegrationMs, 'Windows', run.Windows, ...
                 'ChannelNames', {obj.Plan.ChannelNames}, ...
                 'Measured', run.Measured, 'Status', run.Status, 'Message', run.Message, ...
-                'ErrorReport', run.ErrorReport, 'Timing',run.Timing));
+                'ErrorReport', run.ErrorReport, 'Timing',run.Timing,'StartPosition',run.StartPosition));
             if obj.Follow.Value && run.Measured > obj.LastMeasured
                 [~, sub] = NewStripScanPlan.point(obj.Plan, run.Measured);
                 obj.Layer = sub(3);
@@ -251,8 +252,9 @@ classdef NewStripScanResult < handle
             obj.StatusLabel.String = 'Selected region applied to NEXT scan setup. Active scan parameters are unchanged.';
         end
 
-        function stop(obj)
-            if ~isempty(obj.Run) && isvalid(obj.Run); obj.Run.stop(); end
+        function stop(obj, returnToStart)
+            if nargin < 2; returnToStart = false; end
+            if ~isempty(obj.Run) && isvalid(obj.Run); obj.Run.stop(returnToStart); end
             if ~isempty(obj.MoveRun) && isvalid(obj.MoveRun); obj.MoveRun.stop(); end
         end
 

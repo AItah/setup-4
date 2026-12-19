@@ -189,6 +189,7 @@ function testNewStripScan()
     count = count + 1;
     fprintf('PASS: %d hardware-free scan scenarios; no controller/API constructed.\n', count);
     testNewStripScanReadiness();
+    testNewStripScanStopReturn();
     testNewStripScanGraphics();
     testNewStripScanAcquisition();
     testNewStripScanGuiLabels();

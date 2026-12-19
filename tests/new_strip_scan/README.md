@@ -246,7 +246,8 @@ Settings/triggers are refreshed after the scan instead of on every live tick.
 Main-window controls that can conflict are temporarily disabled and
 their states restored on completion, Stop, close, or failure. Existing HALT
 buttons remain available. Event listeners observe the SmarAct HALT buttons
-without changing their callbacks. Stop also latches the existing driver halt.
+without changing their callbacks. Emergency HALT/abort latches the existing
+driver halt; the normal Stop Scan action does not.
 HALT detection accepts only text labels (including multiline/cell labels).
 Empty numeric or other non-text `String` values on unlabelled main controls
 are treated as ordinary controls and disabled/restored normally. They are
@@ -258,10 +259,35 @@ values become logical scalars. Invalid non-scalar/non-Boolean flags fail before
 movement. This prevents `&&`/`||` errors without changing the driver or clearing
 its HALT state. Existing HALT recovery still uses the driver's confirmation.
 
+**Stop Scan** in either the setup or result window is normal cancellation:
+stop scheduling scan points, turn acquisition outputs/DAQ OFF, request the
+controller's regular `SA_CTL_Stop` on XYZ, wait for Moving=false, and return
+through the existing validated movement path. It does not invoke a HALT button,
+set/clear `ClassMCS2.forceStop`, or require HALT recovery. The controller's
+configured velocity/acceleration settings are left unchanged. Waiting for
+stopping/deceleration is cooperative and bounded; the return must finish with
+Moving=false and all three axes In position. The overall result is **Stopped**,
+with no error for a successful user cancellation.
+
+The return target is the **measured XYZ position just before the scan began**,
+saved as `run.StartPosition` and `scan.StartPosition`. It can differ from both
+the first scan pixel and the configured centre. Stop returns there independently
+of the normal-completion "Return to centre" checkbox. Previously completed data
+stay intact; an interrupted acquisition is discarded. Acquisition shutdown
+must finish successfully before any return is allowed. Controls remain reserved
+and the status shows Returning until arrival. Repeated Stop Scan is idempotent.
+
+HALT, closing either window, or an actual failure aborts motion and never
+initiates a return. HALT/close can interrupt a pending/active return; an emergency
+HALT is never cleared or recovered automatically. Lost reference, faults,
+changed limits, ownership loss or failed shutdown prevent the return. Actual
+stop/return errors are still reported and completed data are retained.
+
 Movement is issued one axis at a time through the existing driver so that a
 Stop processed inside its `drawnow` wait cannot start another axis. A previous
 HALT is recovered through the driver's existing confirmation dialog. Return to
-centre happens only on normal completion, never after Stop/failure. Physical XYZ
+centre happens only on normal completion; Stop Scan returns to its saved start.
+Physical XYZ
 scans currently require tilt correction to be disabled, to avoid silently
 changing the scan plane. Readiness uses the same **In position** channel-state
 bit (`0x80000`) already displayed by the SmarAct window. There is no
@@ -370,6 +396,11 @@ Local MATLAB R2017b validation on 19 December 2026 passed 54 scan scenarios,
 1D/2D/3D result checks (including detector/Sum views and saved metadata), and
 Code Analyzer for all new-button scan production files. No hardware was used.
 The GUI-optimization regressions were additionally validated on 20 December.
+Stop-and-return regressions cover each scan phase, controlled stopping over
+multiple polls without a HALT/error, stopping inside movement/acquisition,
+shutdown before return, repeated Stop, HALT before/during return, move failure,
+timeout and failed acquisition cleanup. The classic result's actual Stop Scan
+button is exercised, including retained data and the saved start coordinate.
 
 The SDK synchronization/ready protocol follows Swabian's
 [pipeline synchronization](https://www.swabianinstruments.com/static/documentation/TimeTagger/InDepthGuides/PipelineSynchronization.html)
@@ -386,6 +417,11 @@ short 1D scan with a few widely spaced points and leave confirmation enabled.
 Only press Scan when ready for real movement. Verify actual axis direction,
 arrival at every position, response to Stop and both SmarAct HALT buttons, and
 recovery after stopping. Check that limits and unreferenced axes reject motion.
+Check both Stop Scan buttons return to the measured pre-scan XYZ with acquisition
+OFF, without a HALT-recovery dialog or error. Compare with normal completion's
+Return-to-centre checkbox and test repeated Stop, HALT during return and closure.
+Verify the configured MCS2 stopping/deceleration profile on the actual controller;
+the tests simulate deceleration and cannot verify its physical ramp.
 
 Then verify a small non-square 2D scan, reversed axis order, Back and forth,
 and a few 3D layers. Compare plot coordinates, hover, pinned markers, layer

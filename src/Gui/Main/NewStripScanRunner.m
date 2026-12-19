@@ -11,6 +11,7 @@ classdef NewStripScanRunner < handle
         Status = 'Ready'
         Message = ''
         Position = [NaN NaN NaN]
+        StartPosition = [NaN NaN NaN]
         Running = false
         LastError = []
         ErrorReport = ''
@@ -41,6 +42,8 @@ classdef NewStripScanRunner < handle
         LastMoveMs = 0
         LastPrepareMs = 0
         LastPointTime = []
+        ReturnRequested = false
+        Returning = false
     end
     methods
         function obj = NewStripScanRunner(plan, motion, measure)
@@ -67,6 +70,10 @@ classdef NewStripScanRunner < handle
             try
                 if ~obj.Motion.Begin(obj.Plan); return; end
                 obj.Acquired = true;
+                if isfield(obj.Motion,'StartPosition')
+                    obj.StartPosition = obj.Motion.StartPosition();
+                    validateattributes(obj.StartPosition,{'numeric'},{'real','finite','size',[1 3]});
+                end
                 obj.Running = true;
                 obj.Status = 'Scanning';
                 obj.InTick = true;
@@ -86,7 +93,9 @@ classdef NewStripScanRunner < handle
                 end
                 started = true;
             catch err
-                obj.fail(err);
+                if ~obj.StopRequested || ~strcmp(err.identifier,'NewStripScan:Stopped')
+                    obj.fail(err);
+                end
             end
         end
 
@@ -99,7 +108,7 @@ classdef NewStripScanRunner < handle
             cleanup = onCleanup(@() obj.leaveTick());
             try
                 obj.Motion.Check();
-                if obj.StopRequested; obj.finish('Stopped', obj.Message); return; end
+                if obj.StopRequested; return; end
                 readyState = [];
                 while obj.Running && ~obj.StopRequested
                     proceed = false;
@@ -174,7 +183,7 @@ classdef NewStripScanRunner < handle
                             value = obj.Measure(obj.Plan.IntegrationMs, obj.Position, context);
                             acquisitionMs = toc(acquisitionTime)*1000;
                             % Stop during acquisition must never schedule another point.
-                            if obj.StopRequested; obj.finish('Stopped', obj.Message); return; end
+                            if obj.StopRequested; return; end
                             obj.Motion.Check();
                             indices = obj.Linear + (0:obj.Plan.ChannelCount-1)*obj.Plan.TotalPoints;
                             if isstruct(value)
@@ -218,7 +227,7 @@ classdef NewStripScanRunner < handle
                             obj.Timing.PublishMs = obj.Timing.PublishMs + obj.Timing.Last.PublishMs;
                             obj.Timing.TotalMs = obj.Timing.TotalMs + obj.Timing.Last.PublishMs;
                             obj.Timing.Last.TotalMs = obj.Timing.Last.TotalMs + obj.Timing.Last.PublishMs;
-                            if obj.StopRequested; obj.finish('Stopped', obj.Message); return; end
+                            if obj.StopRequested; return; end
                             if obj.Next > obj.Plan.TotalPoints
                                 if obj.Plan.ReturnToCentre
                                     obj.Target = obj.Plan.Centre;
@@ -234,11 +243,10 @@ classdef NewStripScanRunner < handle
                     end
                     if ~drainReady || ~proceed; break; end
                 end
-                if obj.StopRequested && obj.Running
-                    obj.finish('Stopped', obj.Message);
-                end
             catch err
-                if obj.StopRequested || strcmp(err.identifier, 'NewStripScan:Stopped')
+                if obj.StopRequested
+                    return % leaveTick handles an intentional Stop after this callback unwinds.
+                elseif strcmp(err.identifier, 'NewStripScan:Stopped')
                     obj.stop();
                 else
                     obj.fail(err);
@@ -246,27 +254,44 @@ classdef NewStripScanRunner < handle
             end
         end
 
-        function stop(obj)
+        function stop(obj, returnToStart)
+            if nargin < 2; returnToStart = false; end
             if ~obj.Running; return; end
+            if returnToStart && (obj.ReturnRequested || obj.Returning)
+                return % Repeated normal Stop is idempotent; HALT/close can abort.
+            end
+            if ~obj.InTick
+                obj.InTick = true;
+                cleanup = onCleanup(@() obj.leaveTick());
+            end
             if obj.StopRequested
-                if ~obj.InTick; obj.finish('Stopped', obj.Message); end
+                obj.ReturnRequested = false; % A second Stop/close cancels a pending return.
+                try
+                    obj.Motion.Stop();
+                catch err
+                    obj.Message = [obj.Message ' HALT failed: ' err.message];
+                end
                 return
             end
+            obj.ReturnRequested = returnToStart && ~obj.Returning && strcmp(obj.Plan.Mode,'scan') && ...
+                all(isfinite(obj.StartPosition)) && isfield(obj.Motion,'StopForReturn') && ...
+                isfield(obj.Motion,'PrepareReturn');
             obj.StopRequested = true; % Latch BEFORE any call which may dispatch GUI events.
             obj.Message = 'Stopped; measured data retained.';
             if obj.AcquisitionStarted
                 try
                     obj.Acquisition.Stop();
                 catch err
+                    obj.ReturnRequested = false;
                     obj.Message = [obj.Message ' Acquisition stop: ' err.message];
                 end
             end
             try
-                obj.Motion.Stop();
+                if obj.ReturnRequested; obj.Motion.StopForReturn(); else; obj.Motion.Stop(); end
             catch err
-                obj.Message = ['Stopped; HALT failed: ' err.message];
+                obj.ReturnRequested = false;
+                obj.fail(err); % A failed stop command is a real fault, not normal cancellation.
             end
-            if ~obj.InTick; obj.finish('Stopped', obj.Message); end
         end
 
         function fail(obj, message)
@@ -294,7 +319,7 @@ classdef NewStripScanRunner < handle
         end
 
         function tf = isStopped(obj)
-            tf = obj.StopRequested || ~obj.Running;
+            tf = obj.StopRequested || obj.Returning || ~obj.Running;
         end
 
         function delete(obj)
@@ -331,23 +356,81 @@ classdef NewStripScanRunner < handle
             end
         end
         function leaveTick(obj)
-            obj.InTick = false;
             if obj.StopRequested && obj.Running
-                obj.finish('Stopped', obj.Message);
+                obj.finishStopped();
             end
+            obj.InTick = false;
+        end
+        function finishStopped(obj)
+            if obj.ReturnRequested
+                try
+                    % Drain acquisition's stack first; then force outputs/DAQ
+                    % OFF and release counters before allowing return motion.
+                    obj.endAcquisition();
+                    deadline = tic;
+                    while obj.ReturnRequested
+                        state = obj.Motion.Read();
+                        obj.Position = state.Position;
+                        if ~state.Moving; break; end
+                        assert(toc(deadline) <= obj.Plan.MoveTimeoutSeconds, ...
+                            'NewStripScan:ReturnTimeout','Timed out waiting for the current scan move to finish.');
+                        pause(0.005); % Wait for controlled stopping/deceleration, without a HALT latch.
+                    end
+                    if obj.ReturnRequested
+                        obj.Motion.PrepareReturn();
+                        obj.ReturnRequested = false;
+                        obj.Returning = true;
+                        obj.StopRequested = false;
+                        obj.Status = 'Returning';
+                        obj.Message = 'Scan stopped; returning to the measured scan-start position.';
+                        obj.publish();
+                        if ~obj.StopRequested
+                            deadline = tic;
+                            obj.Motion.Move(obj.StartPosition);
+                            while ~obj.StopRequested
+                                obj.Motion.Check();
+                                state = obj.Motion.Read();
+                                obj.Position = state.Position;
+                                if ~state.Moving && all(state.InPosition)
+                                    obj.finish('Stopped','Stopped; returned to scan-start position. Measured data retained.');
+                                    return
+                                end
+                                assert(toc(deadline) <= obj.Plan.MoveTimeoutSeconds, ...
+                                    'NewStripScan:ReturnTimeout','Timed out returning to the scan-start position.');
+                                obj.publish();
+                                pause(0.005); % Cooperative readiness polling; never acquisition timing.
+                            end
+                        end
+                        obj.Message = 'Stopped; return cancelled. Measured data retained.';
+                    end
+                catch err
+                    if ~strcmp(err.identifier,'NewStripScan:Stopped')
+                        obj.fail(err);
+                        return
+                    end
+                    obj.Message = 'Stopped; return cancelled by HALT/stop. Measured data retained.';
+                end
+            end
+            obj.ReturnRequested = false;
+            obj.finish('Stopped',obj.Message);
+        end
+        function endAcquisition(obj)
+            if ~obj.AcquisitionStarted; return; end
+            obj.AcquisitionStarted = false;
+            obj.Acquisition.End();
         end
         function publish(obj)
             if ~isempty(obj.Updated); obj.Updated(obj); end
         end
         function finish(obj, status, message)
             obj.Running = false;
+            obj.Returning = false;
             obj.Status = status;
             obj.Message = message;
             obj.disposeTimer();
             if obj.AcquisitionStarted
-                obj.AcquisitionStarted = false;
                 try
-                    obj.Acquisition.End();
+                    obj.endAcquisition();
                 catch err
                     obj.Status = 'Failed';
                     obj.Message = [obj.Message ' Acquisition cleanup: ' err.message];
