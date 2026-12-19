@@ -188,6 +188,7 @@ function testNewStripScan()
     fprintf('PASS: %d hardware-free scan scenarios; no controller/API constructed.\n', count);
     testNewStripScanReadiness();
     testNewStripScanGraphics();
+    testNewStripScanAcquisition();
     files = [dir(fullfile(root,'src','Gui','Main','NewStripScan*.m')); ...
         dir(fullfile(root,'src','Gui','Main','newStripScan*.m')); ...
         dir(fullfile(root,'src','Gui','Main','openStripScanWindow.m'))];

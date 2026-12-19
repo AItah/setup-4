@@ -85,6 +85,36 @@ function testNewStripScanGraphics()
     % Older MATLAB timer arrays wrap Java objects and overload length/size,
     % but not numel. Count the logical timer array, not its scalar wrapper.
     assert(length(remainingTimers) == 3, sprintf('Expected 3 surviving result timers, found %d.', length(remainingTimers)));
+    % Two detector channels retain separate kcps/counts and a NaN-safe Sum
+    % view in every supported dimensionality, without changing coordinates.
+    for n = 1:3
+        config = views{n}.Plan;
+        config.Acquisition = 'Naive (direct)'; config.Laser = 'Green'; config.Detector = 'Both';
+        plan = NewStripScanPlan.build(config);
+        view = NewStripScanResult(plan, @setRegion, 'off');
+        fake = NewStripScanFakeMotion();
+        run = NewStripScanRunner(plan, fake.interface(), @fakeRealMeasurement);
+        run.start(false); view.attach(run);
+        for tick = 1:4; run.advance(); end
+        view.sync(run);
+        [xyz,sub] = NewStripScanPlan.point(plan,1);
+        xy = xyz(plan.Axes(1));
+        if n > 1; xy(2) = xyz(plan.Axes(2)); end
+        for channel = 1:3
+            view.selectChannel(channel);
+            [text,near,value] = view.inspectPoint(xy);
+            assert(isequal(xyz,near) && value == channel*2 && ~isempty(strfind(text,'kcps')));
+            view.pinPoint(xy);
+            image = findobj(view.Axes,'Type','image');
+            if n > 1; assert(nnz(image.AlphaData) == 1 && image.CData(sub(1),sub(2)) == channel*2); end
+        end
+        saved = getappdata(view.Figure,'ScanData');
+        assert(saved.Counts(1) == 20 && saved.Counts(plan.TotalPoints+1) == 40);
+        assert(saved.IntegrationMs(1) == 10 && saved.Windows(1) == 200);
+        assert(all(isnan(saved.Intensity(2:plan.TotalPoints))));
+        view.close();
+        assert(strcmp(run.Status,'Stopped') && fake.EndCount == 1);
+    end
     root = fileparts(fileparts(fileparts(mfilename('fullpath'))));
     output = fullfile(root, '.local', 'new-strip-scan');
     if exist(output, 'dir')
@@ -93,6 +123,9 @@ function testNewStripScanGraphics()
     fprintf('PASS: 1D/2D/3D result windows, independent data, NaN transparency, hover/marker mapping, region setup, layers and colour controls.\n');
     function setRegion(next)
         selected = next;
+    end
+    function value = fakeRealMeasurement(~,~,~)
+        value = struct('Counts',[20 40], 'IntegrationMs',10, 'Windows',200, 'Kcps',[2 4]);
     end
 end
 

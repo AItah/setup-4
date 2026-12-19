@@ -14,8 +14,9 @@ The Scan button performs **real point-by-point stage motion** using
 `ClassMCS2.move`, including its limit/reference checks and movement-completion
 wait. Fresh controller state precedes each acquisition: Moving must be false
 and the controller's **In position** flag must be true for X, Y and Z.
-The only acquisition callback is a random simulator; no Pulse Streamer,
-Time Tagger, photon acquisition, laser switching or gating is started.
+**Random** retains the original simulator and never touches photon hardware.
+**Naive (direct)** uses the registered ESR Pulse Streamer, Time Tagger and
+NI-DAQ SPCM interfaces for real photon counting. No microwave is used.
 
 ## Coordinates and execution
 
@@ -25,7 +26,8 @@ Time Tagger, photon acquisition, laser switching or gating is started.
 - Order 1 is the strip/fast axis, order 2 steps between strips, order 3 steps
   between images. Any axis permutation is supported. Inactive axes stay at
   the centre. Snaking changes execution direction, never data orientation.
-- Result storage is `Intensity(row, column, layer)` = order 2, order 1, order 3.
+- Result storage is `Intensity(row, column, layer, detector)` = order 2,
+  order 1, order 3, selected detector. A single detector has the original shape.
   Images have increasing vertical position upwards, as in the main GUI.
 - The result owns a frozen copy of the plan. Zoom mode selects a rectangle
   (a horizontal interval for 1D) and snaps it to the result's point grid.
@@ -38,32 +40,95 @@ Time Tagger, photon acquisition, laser switching or gating is started.
   Stale positions are labelled; crosshairs are hidden when stale or when the
   stage is outside the displayed 3D layer.
 
-## Timing and replacement acquisition
+## Acquisition and timing
 
-`Integration time (ms)` is passed to:
+The form offers **Intensity acquisition** (`Random`, `Naive (direct)`),
+**Detector** (`SPCM1`, `SPCM2`, `Both`), **Green/Red AOM**, **Counting window (us)**
+and **OFF gap (us)**. Integration is the sum of counting ON times, excluding
+OFF gaps, motion, settling, arming and transfers. Window/gap defaults are 50 us.
+Red uses the existing configured `STEDLaser` switch; Green uses `greenLaser`.
+The existing optical power/source settings are not changed.
+
+Random calls:
 
 ```matlab
 value = newStripScanSimulatedMeasurement(integrationTimeMs, positionUm, context)
 ```
 
-The simulator returns immediately and reports arbitrary simulated intensity
-units. Integration time is **not** a software pause. `Settle (ms)` is a separate
-delay after verified motion completion. The displayed time estimate concerns
-movement and settling and needs measurement on hardware.
+The simulator returns immediately, with one simulated value per selected
+detector, and reports arbitrary units. It sends no photon hardware commands.
+`Settle (ms)` remains a separate delay after verified motion completion.
 
-To replace the callback later, change this function or inject a callback into
-the existing setup figure:
+For Naive, the DAQ SPCM enable is asserted once at scan startup and removed
+at completion, Stop or failure. At each In-position/settled point:
+
+1. Create scan-owned synchronized `CountBetweenMarkers` tasks for the selected
+   detector(s), using the existing configured PG marker rising/falling edges.
+2. Upload a finite AOM + marker train through the existing public
+   `PulseGenerator.setSequence/sendToHardware` methods. Configured channel
+   on/off delays are compensated when its existing `fixDelays` setting is on,
+   with finite OFF guards; there is no wrapped
+   pulse at the end. No MW, lifetime, reference-window or G2 task is created.
+3. Start the TT tasks, then wait for an SDK synchronization fence. Temporarily
+   use Software/Single Pulse Streamer triggering, so the ESR configuration's
+   external HardwareRising trigger is not needed for these pixels.
+4. Start the Pulse Streamer. Poll cooperatively while it runs. AOM and counting
+   gate are OFF between windows. Physical detector enable stays ON for the scan;
+   a counting marker does not automatically switch the physical SPCM off.
+5. After the train ends, force outputs OFF and wait for a final TT fence. Only
+   then require every task to be ready and read its complete count/width vector.
+   A completed Pulse Streamer alone is never treated as completed acquisition.
+6. Reject overflows, missing windows, invalid counts and incorrect gate widths.
+   Sum each detector separately and calculate **kcps = counts / ON time in ms**.
+   Commit the complete point before allowing the next stage move.
+
+Controller In-position flags and measured stage position are refreshed between
+batches and before accepting data. Losing readiness invalidates the point;
+encoder distance from the target is not used as a completion tolerance.
+
+For 10 ms integration and 50 us ON / 50 us OFF, there are 200 counting windows,
+200 count values per detector and about 20 ms pulse-train time, plus short OFF
+guards and communication overhead. Both detectors share exactly the same gates.
+A final shorter ON window preserves the requested total integration exactly.
+Durations must be whole nanoseconds; ON/OFF and partial ON windows must be at
+least 1 us, and configured channel delays must leave valid hardware pulses.
+
+Long integrations are split into batches of at most 1000 windows. Outputs
+remain OFF while a batch is drained/read. Counts and exact gate-on duration
+accumulate in bounded memory; individual per-window vectors are consumed per
+batch, not saved indefinitely. Results retain per-point detector counts,
+kcps, integration duration and window count. Zero-photon windows are valid.
+Window validation allows the TT20's 6 ns edge resolution and clock tolerance.
+The time estimate excludes SDK/transfer overhead and needs lab verification.
+
+The live counter must be paused and its current blocking read must have
+finished before starting Naive. This prevents it clearing the global overflow
+flag or disabling the DAQ during a new acquisition. Other legacy hardware-view
+controls are temporarily locked and restored. The live counter stays paused.
+No overflow is silently accepted: any overflow during a scan fails its current
+point and stops the scan. Gaps/batching reduce load, but cannot guarantee that
+hardware never overflows at an excessive input photon rate.
+
+On exit, owned TT tasks are stopped/deleted, the DAQ is disabled, outputs are
+OFF, and the prior Pulse Streamer trigger and sequence metadata are restored.
+An OFF-only hardware program replaces the pixel train before external triggering
+is restored. The old hardware sequence cache is invalidated for its next upload.
+The direct adapter currently requires `PulseStreamerNewClass` and
+`SpcmTimeTaggerControlledNiDaqEnabled`; unsupported backends fail before motion.
+
+To inject a different Random-mode callback into the existing setup figure:
 
 ```matlab
 setup = findall(groot, 'Tag', 'NV_LAB_stripScanWindow');
 setappdata(setup(1), 'MeasurementFcn', @myAcquisition);
 ```
 
-The callback must return one finite real numeric scalar, accept the integration
+The callback must return one finite real value per selected detector, accept the integration
 time and physical XYZ position, and cooperate with `context.IsStopped()` if it
 waits or dispatches GUI events. Stop discards an in-flight value and preserves
-all previously completed values. Updating the label/units when real acquisition
-is introduced is deliberately left for that future change.
+all previously completed values. Naive acquisition is separated into
+`NewStripScanAcquisition` and `newStripScanPhotonInterface`; its IO transport is
+injectable for tests. Its photon-counting duration is defined by hardware gates.
 
 ## Stop, ownership, and data
 
@@ -101,8 +166,15 @@ GUI's styles/options and `AxesHelper`; result data do not replace the main
 `ImageScanResult` singleton. Closing the setup stops motion and leaves result
 windows open. Closing an active result also stops its run.
 
-`Save data` writes a MAT file containing `scan.Plan`, `scan.Intensity`, measured
-count, status and error/stop message. The same snapshot is available in
+The result's detector selector offers separate channels and Sum when Both is
+selected. Hover, marker, layer selection, blank pixels and colour scaling use
+the selected view without discarding either detector's data. Measured plots are
+labelled kcps and Random plots explicitly SIMULATED.
+
+`Save data` writes a MAT file containing `scan.Plan`, `scan.Intensity`, `scan.Counts`,
+`scan.IntegrationMs`, `scan.Windows`, `scan.ChannelNames`, measured-point
+count, status and error/stop message. Random count metadata stay NaN.
+The same snapshot is available in
 `getappdata(resultFigure, 'ScanData')`.
 
 ## Hardware-free validation
@@ -122,6 +194,11 @@ and acquisition failures, timeout and partial data retention. Result-window
 checks cover 1D/2D/3D, independent data, unmeasured transparency, hover/marker
 coordinate mapping, layer selection, next-scan regions and colour controls.
 Code Analyzer checks the changed production files too.
+Additional fake-photon tests cover 10 ms/200 windows, partial windows, all
+detector selections, bounded long integrations, arm/drain fences, delayed USB
+data, strict overflow handling before/after reading, missing/invalid data,
+timeouts, Stop during acquisition and cleanup after setup failure. Result tests
+also check separate detector/Sum views and saved count metadata in 1D/2D/3D.
 Eight additional readiness regressions cover stationary sensor variation over
 1 nm, late In position, readiness loss during settling/before acquisition,
 active movement, watchdog timeout, and Stop while waiting for readiness.
@@ -131,10 +208,20 @@ The existing `uifigure/uigridlayout` Strip scan setup needs the MATLAB version
 already used by the new windows on the remote lab computer. Its full layout,
 mouse hit-testing and actual hardware adapter have not been exercised locally.
 
-Local validation on 19 December 2026 passed 54 motion/acquisition scenarios,
-8 controller-readiness regressions, the independent 1D/2D/3D result-window
-checks (including active-window closure), and Code Analyzer for all changed
-production files. All motion was fake.
+All automated validation uses fake motion and fake photon IO. It does not
+construct a real device, initialize Setup, connect to an SDK, or send hardware
+commands. The actual adapter, wiring and integration need verification remotely.
+
+Local MATLAB R2017b validation on 19 December 2026 passed 54 scan scenarios,
+8 controller-readiness regressions, 29 photon-acquisition scenarios, classic
+1D/2D/3D result checks (including detector/Sum views and saved metadata), and
+Code Analyzer for all new-button scan production files. No hardware was used.
+
+The SDK synchronization/ready protocol follows Swabian's
+[pipeline synchronization](https://www.swabianinstruments.com/static/documentation/TimeTagger/InDepthGuides/PipelineSynchronization.html)
+and [CountBetweenMarkers](https://www.swabianinstruments.com/static/documentation/TimeTagger/api/measurements/event_counting.html)
+documentation. CountBetweenMarkers is retained for compatibility with the
+existing ESR SDK, rather than requiring a new SDK's multi-channel GatedCounter.
 
 ## Verification on the remote lab computer
 
@@ -153,3 +240,14 @@ confirmed Move to after completion. Open two scans and confirm the first data
 remain intact. Check closing the setup/result during motion, return-to-centre,
 controller errors and a disconnected controller. Confirm original controls are
 usable again after every exit path. No automated test performs these movements.
+
+For the first real acquisition, pause the live counter, verify the active JSON
+channel map (including legacy TT numbering), confirm the selected AOM/PG-marker
+wiring and NI-DAQ detector enable, and use a low-count-rate test. Check 10 ms /
+50 us ON / 50 us OFF produces 200 valid windows on each selected detector, and
+compare kcps with the existing counter. Verify Green/Red optical timing against
+the marker, DAQ enable remains steady between points, and all outputs/enable
+turn OFF on completion, Stop, setup/result close, timeout and disconnection.
+Check that existing ESR/counter operation works afterwards and the original
+Pulse Streamer trigger configuration is restored. Confirm saturation/overflow
+handling with an appropriate lab test; the software never accepts a bad point.
