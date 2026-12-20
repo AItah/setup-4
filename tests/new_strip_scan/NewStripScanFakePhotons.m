@@ -54,22 +54,26 @@ classdef NewStripScanFakePhotons < handle
             obj.Events{end+1} = 'start';
         end
         function tf = finished(obj)
+            obj.Events{end+1} = 'finishedPoll';
             obj.Polls = obj.Polls+1;
             if ~isempty(obj.OnPoll); obj.OnPoll(); end
             tf = obj.Polls > obj.FinishDelay;
             if strcmp(obj.Fault,'pulseTimeout'); tf = false; end
             if tf
-                obj.Phase = 'finished';
+                if ~strcmp(obj.Phase,'drained'); obj.Phase = 'finished'; end
                 if strcmp(obj.Fault,'overflow'); obj.Overflow = 1; end
             end
         end
         function tf = ready(obj)
-            assert(ismember(obj.Phase,{'finished','drained'}), 'Data checked before pulse completion.');
+            assert(ismember(obj.Phase,{'running','finished','drained'}), 'Data checked before software trigger.');
             obj.ReadyPolls = obj.ReadyPolls+1;
             if ~isempty(obj.OnReadyPoll); obj.OnReadyPoll(); end
             if strcmp(obj.Fault,'overflowDuringDrain'); obj.Overflow = 1; end
             tf = obj.ReadyPolls > obj.ReadyDelay && ~strcmp(obj.Fault,'incomplete');
-            if tf; obj.Phase = 'drained'; end
+            if tf
+                if ~strcmp(obj.Phase,'drained'); obj.Events{end+1} = 'dataReady'; end
+                obj.Phase = 'drained';
+            end
         end
         function data = read(obj)
             obj.Reads = obj.Reads+1;

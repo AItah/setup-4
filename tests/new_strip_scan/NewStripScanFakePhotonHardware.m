@@ -86,22 +86,15 @@ classdef NewStripScanFakePhotonHardware < handle
             obj.Starts = obj.Starts+1;
             obj.EnabledHistory(end+1) = obj.Enables(end);
             if ~isempty(obj.OnStart); obj.OnStart(); end
-        end
-        function tf = hasFinished(obj)
+            % Hardware starts the finite train independently of completion RPCs.
             for g = 1:numel(obj.Groups)
                 group = obj.Groups{g};
                 if isvalid(group) && group.Running
-                    for k = 1:numel(group.Counters)
-                        task = group.Counters{k};
-                        task.Pending = true;
-                        if task.ReadyAfterPolls == 0
-                            task.Ready = true;
-                            task.Running = false;
-                        end
-                    end
-                    group.Running = ~all(cellfun(@(c) c.Ready,group.Counters));
+                    for k = 1:numel(group.Counters); group.Counters{k}.Pending = true; end
                 end
             end
+        end
+        function tf = hasFinished(obj)
             tf = true;
         end
         function task = createMeasurement(obj,type,varargin)

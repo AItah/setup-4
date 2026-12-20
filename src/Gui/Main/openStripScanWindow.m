@@ -553,6 +553,7 @@ function openStripScanWindow()
             if ~isempty(run.LastError); reportScanError(run.LastError); end
             updateAll();
         end
+        newStripScanTimingReport(run); % One console report; no additional hardware operations.
     end
 
     function reportScanError(err)

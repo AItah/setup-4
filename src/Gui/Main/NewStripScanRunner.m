@@ -16,7 +16,7 @@ classdef NewStripScanRunner < handle
         LastError = []
         ErrorReport = ''
         Timing = struct('Points',0,'TotalMs',0,'PeriodMs',0,'PublishMs',0, ...
-            'MoveMs',0,'PrepareMs',0,'AcquisitionMs',0,'Last',[])
+            'MoveMs',0,'PrepareMs',0,'AcquisitionMs',0,'StartupMs',0,'EndMs',0,'WallMs',0,'Last',[])
     end
     properties
         Updated = []
@@ -44,6 +44,8 @@ classdef NewStripScanRunner < handle
         LastPointTime = []
         ReturnRequested = false
         Returning = false
+        PointMotionTiming = []
+        StartedAt = []
     end
     methods
         function obj = NewStripScanRunner(plan, motion, measure)
@@ -67,6 +69,7 @@ classdef NewStripScanRunner < handle
             assert(~obj.Running && strcmp(obj.Status, 'Ready'), ...
                 'NewStripScan:Restart', 'Create a new run for each scan.');
             started = false;
+            obj.StartedAt = tic;
             try
                 if ~obj.Motion.Begin(obj.Plan); return; end
                 obj.Acquired = true;
@@ -83,11 +86,12 @@ classdef NewStripScanRunner < handle
                     obj.Acquisition.Begin(obj.Plan);
                 end
                 if obj.StopRequested; return; end
+                obj.Timing.StartupMs = toc(obj.StartedAt)*1000;
                 obj.PhaseTime = tic;
                 if useTimer
                     obj.Timer = timer('Name', 'NV_LAB_newStripScanRunner', ...
                         'ExecutionMode', 'fixedSpacing', 'Period', 0.005, 'BusyMode', 'drop', ...
-                        'TimerFcn', @(~,~) obj.advance(true), ...
+                        'TimerFcn', @(~,~) obj.advance(true,true), ...
                         'ErrorFcn', @(~,~) obj.fail('Scan timer failed.'));
                     start(obj.Timer);
                 end
@@ -99,10 +103,11 @@ classdef NewStripScanRunner < handle
             end
         end
 
-        function advance(obj, drainReady)
+        function advance(obj, drainReady, drainStrip)
             % Manual stepping retains one phase per call for diagnostics.
             % The real timer drains ready phases without extra timer delays.
             if nargin < 2; drainReady = false; end
+            if nargin < 3; drainStrip = false; end
             if ~obj.Running || obj.InTick; return; end
             obj.InTick = true;
             cleanup = onCleanup(@() obj.leaveTick());
@@ -115,6 +120,7 @@ classdef NewStripScanRunner < handle
                     switch obj.State
                         case 'move'
                             obj.PointTime = tic;
+                            if isfield(obj.Motion,'Statistics'); obj.PointMotionTiming = obj.Motion.Statistics(); end
                             [obj.Target, obj.Sub, obj.Linear] = NewStripScanPlan.point(obj.Plan, obj.Next);
                             obj.LastPrepareMs = 0;
                             if ~isempty(obj.Acquisition) && isfield(obj.Acquisition,'Prepare')
@@ -218,6 +224,9 @@ classdef NewStripScanRunner < handle
                             if ~isempty(obj.Acquisition) && isfield(obj.Acquisition,'Timing')
                                 lastTiming.Acquisition = obj.Acquisition.Timing();
                             end
+                            if ~isempty(obj.PointMotionTiming)
+                                lastTiming.Motion = newStripScanTimingDelta(obj.Motion.Statistics(),obj.PointMotionTiming);
+                            end
                             obj.Timing.Last = lastTiming;
                             obj.Timing.TotalMs = obj.Timing.TotalMs + lastTiming.TotalMs;
                             obj.Timing.PeriodMs = obj.Timing.PeriodMs + lastTiming.PeriodMs;
@@ -239,6 +248,8 @@ classdef NewStripScanRunner < handle
                                 end
                             else
                                 obj.State = 'move';
+                                proceed = drainStrip && mod(obj.Measured,obj.Plan.Counts(1)) ~= 0;
+                                if proceed; drawnow limitrate; end % Process Stop/HALT before another command.
                             end
                     end
                     if ~drainReady || ~proceed; break; end
@@ -331,10 +342,13 @@ classdef NewStripScanRunner < handle
         function context = pointContext(obj)
             context = struct('Plan',obj.Plan,'PointNumber',obj.Next, ...
                 'Subscripts',obj.Sub,'IsStopped',@() obj.isStopped(), ...
-                'Check',@() obj.Motion.Check(),'CheckPosition',@() obj.checkPointPosition());
+                'Check',@() obj.Motion.Check(),'CheckPosition',@() obj.checkPointPosition(), ...
+                'CheckReadyForTrigger',@() obj.checkPointPosition(true));
         end
-        function checkPointPosition(obj)
-            state = obj.readState();
+        function checkPointPosition(obj, allowRecent)
+            if nargin < 2; allowRecent = false; end
+            if allowRecent && isfield(obj.Motion,'ReadyState'); state = obj.Motion.ReadyState();
+            else; state = obj.readState(); end
             obj.Position = state.Position;
             assert(~state.Moving && all(state.InPosition), 'NewStripScan:AcquisitionMotion', ...
                 'Controller lost In position during acquisition. Point discarded.');
@@ -360,6 +374,7 @@ classdef NewStripScanRunner < handle
                 obj.finishStopped();
             end
             obj.InTick = false;
+            if isfield(obj.Motion,'Yield'); obj.Motion.Yield(); end
         end
         function finishStopped(obj)
             if obj.ReturnRequested
@@ -423,6 +438,7 @@ classdef NewStripScanRunner < handle
             if ~isempty(obj.Updated); obj.Updated(obj); end
         end
         function finish(obj, status, message)
+            endTime = tic;
             obj.Running = false;
             obj.Returning = false;
             obj.Status = status;
@@ -444,6 +460,8 @@ classdef NewStripScanRunner < handle
                     obj.Message = [obj.Message ' Cleanup: ' err.message];
                 end
             end
+            obj.Timing.EndMs = toc(endTime)*1000;
+            if ~isempty(obj.StartedAt); obj.Timing.WallMs = toc(obj.StartedAt)*1000; end
             try
                 obj.publish();
             catch err

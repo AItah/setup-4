@@ -1,5 +1,12 @@
 # New-button Strip scan
 
+**Application target: MATLAB R2022b on the lab computer.** The older local
+MATLAB is only a hardware-free logic/safety test environment. Its execution
+times and classic graphics checks are not R2022b performance measurements or
+hardware validation, and compatibility with that older release is not an
+application design requirement. Lab validation uses R2022b and the installed
+vendor SDKs.
+
 For transfer to the remote computer, extract
 `Temp/new-strip-scan-first-version.zip` into the project root, preserving its
 `src/` and `tests/` paths. Save needed results, close the two **new** windows
@@ -84,13 +91,15 @@ at completion, Stop or failure. Each point follows this sequence:
    a completed finite train, but every batch still requires an explicit
    `startNow`; it never starts another pixel automatically. The original
    external trigger configuration is restored on exit.
-4. Start the Pulse Streamer. Poll cooperatively while it runs. AOM and counting
+4. Start the Pulse Streamer. Poll Time Tagger readiness cooperatively while it runs. AOM and counting
    gate are OFF between windows. Physical detector enable stays ON for the scan;
    a counting marker does not automatically switch the physical SPCM off.
-5. Confirm the train finished in its programmed ALL-OFF final state, then wait
-   until **every** finite counter reports `ready()`. This proves that all final
+5. Wait until **every** finite counter reports `ready()`. This proves that all final
    falling markers reached the measurement, without adding another USB fence.
-   Only then read the complete count/width vectors. Missing markers time out;
+   Then confirm the Pulse Streamer finished in its programmed ALL-OFF final
+   state before reading/accepting any vectors or moving again. Polling the local
+   SDK first avoids repeated synchronous HTTP completion requests while the train
+   is still running. Missing markers time out;
    Stop and overflow checks continue throughout the transfer wait.
    A completed Pulse Streamer alone is never treated as completed acquisition.
 6. Reject overflows, missing windows, invalid counts and incorrect gate widths.
@@ -118,18 +127,25 @@ The time estimate excludes SDK/transfer overhead and needs lab verification.
 
 ## Per-point overhead and timing
 
-The timer now runs at 5 ms and drains immediately ready phases within one
-callback, yielding after a point or while waiting. It no longer adds a 30 ms
-timer interval between every phase. Manual `run.advance()` remains a single
-diagnostic phase; `run.advance(true)` exercises the fast path used by the timer.
+The timer runs at 5 ms and drains immediately ready phases/points within one
+strip, yielding at the strip boundary or while waiting. Between points it uses
+`drawnow limitrate` to process Stop/HALT before another command. Configured
+settling still yields; it is not skipped. Manual `run.advance()` remains a single
+diagnostic phase and `run.advance(true)` remains a single ready point;
+`run.advance(true,true)` exercises the strip-draining path used by the timer.
 Settling still lasts at least the configured duration and ends with a fresh
 position/state snapshot; In-position loss still waits/restarts settling.
 
 The stage adapter checks all axis state/fault/reference flags, but reads only
 state when a fresh position is unnecessary. Each move checks the initial state
 once, skips unchanged axes, and checks each commanded axis's completion. The
-just-read arrival state may be consumed once within the same callback (at most
-5 ms old); it is never used to skip the later settling/acquisition checks.
+just-read arrival state may be consumed once within the same callback. A move's
+initial check or a trigger's readiness check can also consume a single-use
+snapshot completed at most 5 ms ago; otherwise it performs a new hardware read.
+All callback yields, native movement commands and Stop/HALT invalidate this
+cache. Settling always reads fresh positions/state, and the post-acquisition
+check always reads hardware. Full reads get XYZ positions first and readiness
+flags last, keeping the trigger flags recent while retaining actual pose timestamps.
 Full position reads remain fresh before measurement and at least every 250 ms
 while polled. The existing 5 ms inter-command gap is retained.
 
@@ -199,7 +215,7 @@ and Read time. It also reports `StartMs` (software-trigger RPC), `FinishMs`
 (remaining Pulse Streamer completion wait) and `PositionMs` (explicit stage
 readiness queries), with hardware upload/reuse and counter-group counts.
 These detail fields overlap: preparation can precede motion, `StartMs` and
-`FinishMs` are inside `RunMs`, and post-read position queries are inside
+`FinishMs` and the data-ready wait are inside `RunMs`, and post-read position queries are inside
 `ReadMs`. Do not sum all detail fields to estimate the point interval.
 Sums/last-point data avoid allocating another large
 per-pixel timing array. Inspect them without issuing hardware commands:
@@ -212,6 +228,31 @@ disp(run.Timing.Last)
 % For Naive acquisition:
 disp(run.Timing.Last.Acquisition)
 ```
+
+The setup now prints a timing report once when a scan finishes. It can also be
+printed later with the read-only command `newStripScanTimingReport` (no hardware
+operations). `Last.Motion` separates direct state/position reads, their actual
+RPC duration, inserted communication gaps, native Move elapsed time, axis move
+counts, software-check cost and snapshot reuses. Native Move's internal commands
+and any callbacks it dispatches are included in its elapsed time, not counted
+again as direct adapter reads. `Last.Acquisition.HardwarePoint` records per-point
+trigger/finished/fence counts, counter-reset time, overflow-check time and upload
+time; `Hardware` remains the cumulative scan statistics. No extra hardware
+queries are made for these counters. `StartupMs` covers Begin/arming and any
+confirmation dialog; `WallMs` covers Runner.start through hardware cleanup,
+including return motion. It excludes initial result-window construction and
+final GUI painting. `EndMs` covers the final finish/cleanup block.
+
+The audited old steady one-axis Naive path made at least 22 SmarAct calls per
+point: 3 pre-move states, at least 4 native driver calls, 3 post-move states,
+6 settle position/state reads, 3 pre-trigger states and 3 post-acquisition states.
+The existing 5 ms delay before each call alone totals 110 ms/point. Valid fresh
+snapshot sharing can remove up to 6 duplicate direct reads (best case 16 calls,
+80 ms of programmed gaps), while retaining new post-acquisition hardware reads.
+Expiry, callbacks, slow preparation, additional movement/status polls and pose
+refreshes can increase that count. Thus 2 seconds/21 points (95.2 ms/point) is a
+hardware performance target, not something that follows from a 15 ms motor move.
+Actual DLL/network/SDK durations must be measured on the lab computer.
 
 These changes remove known overhead; actual point duration still depends on
 the stage/controller, network RPC and TT synchronization/USB latency. A 10 ms
@@ -390,6 +431,11 @@ Crosshair regressions invoke the real result-window timer callbacks with fake
 cached XYZ data: active/previous windows stay unchanged during a scan, the
 active crosshair updates at a strip boundary and Stop, idle updates resume,
 and previous result data remain intact.
+Backend regressions additionally check strip draining, exact snapshot expiry
+and single-use/yield invalidation, Stop between points, preserved settling,
+fresh post-acquisition readiness even when a cached ready state exists, and
+Time Tagger data-ready before Pulse Streamer completion polling. These checks
+validate control flow; only the R2022b lab report measures real performance.
 Performance tests run the actual photon adapter with
 injected in-memory hardware APIs: one upload/counter set across repeated
 points, one arm fence per batch, no normal-path stops, arm-before-move and

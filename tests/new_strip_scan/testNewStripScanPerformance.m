@@ -38,6 +38,9 @@ function testNewStripScanPerformance()
     assert(run.Timing.Points == plan.TotalPoints && run.Timing.Last.Acquisition.Hardware.Uploads == 1);
     assert(run.Timing.Last.Acquisition.Hardware.CounterGroups == 1);
     assert(run.Timing.Last.Acquisition.Hardware.Reuses == plan.TotalPoints-1);
+    assert(run.Timing.Last.Acquisition.HardwarePoint.StartRequests == 1);
+    assert(run.Timing.Last.Acquisition.HardwarePoint.FinishedPolls == 1);
+    assert(run.Timing.Last.Acquisition.HardwarePoint.FenceRequests == 1);
     assert(motion.FullReads == plan.TotalPoints && motion.StateReads >= 3*plan.TotalPoints);
 
     % A Stop while requesting the early arm fence prevents even the first move.
